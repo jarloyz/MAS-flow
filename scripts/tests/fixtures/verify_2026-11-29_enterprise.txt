@@ -1,0 +1,8 @@
+  [39;41;1m FAIL [39;49;22m[39m Mudrais\Enterprise\Tests\Feature\Domains\Saas\Actions\ProvisionTenantFromPlatformTest[39m
+  [31;1m⨯[39;22m[90m [39m[90mprovisions new tenant with correct user and credits[39m[90m                 [39m [90m0.05s[39m  
+  [31;1m⨯[39;22m[90m [39m[90muses synthetic email if email is taken[39m[90m                              [39m [90m0.05s[39m  
+
+  [41;1m FAILED [49;22m [1mMudrais\Enterprise\Tests\Feature\Domains\Saas\Actions\ProvisionTe[22m…   
+  [41;1m FAILED [49;22m [1mMudrais\Enterprise\Tests\Feature\Domains\Saas\Actions\ProvisionTe[22m…   
+
+  [90mTests:[39m    [33;1m9 deprecated[39;22m[90m,[39m[39m [39m[31;1m2 failed[39;22m[90m,[39m[39m [39m[33;1m1 skipped[39;22m[90m,[39m[39m [39m[32;1m7899 passed[39;22m[90m (43229 assertions)[39m

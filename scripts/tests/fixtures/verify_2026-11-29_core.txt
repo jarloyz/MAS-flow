@@ -1,0 +1,48 @@
+  [39;41;1m FAIL [39;49;22m[39m Tests\Unit\Ai\Agents\ContextOptimizerAgentTest[39m
+  [31;1m⨯[39;22m[90m [39m[90mfallback model is null when not configured[39m[90m                          [39m [90m0.04s[39m  
+  [31;1m⨯[39;22m[90m [39m[90mdoes not fallback when same model[39m[90m                                   [39m [90m0.04s[39m  
+  [39;41;1m FAIL [39;49;22m[39m Tests\Unit\Ai\OpenAiCompatibleChatGatewayTest[39m
+  [31;1m⨯[39;22m[90m [39m[90mnon streaming error writes provider log with error status[39m[90m           [39m [90m0.04s[39m  
+  [39;41;1m FAIL [39;49;22m[39m Tests\Unit\HorizonConfigTest[39m
+  [31;1m⨯[39;22m[90m [39m[90msupervisor index max processes respects default[39m[90m                     [39m [90m0.04s[39m  
+  [39;41;1m FAIL [39;49;22m[39m Tests\Unit\Search\CrossEntitySearchServiceTest[39m
+  [31;1m⨯[39;22m[90m [39m[90mdispatches parallel jobs per entity type[39m[90m                            [39m [90m0.01s[39m  
+  [31;1m⨯[39;22m[90m [39m[90minvokes merge service after all jobs complete[39m
+  [31;1m⨯[39;22m[90m [39m[90msingle entity type bypasses cross entity job[39m
+  [31;1m⨯[39;22m[90m [39m[90mmetadata propagated for similarity single intent[39m
+  [31;1m⨯[39;22m[90m [39m[90mmetadata propagated for similarity multi intent[39m
+  [31;1m⨯[39;22m[90m [39m[90msimilarity intent does not abort as unrelated[39m
+  [31;1m⨯[39;22m[90m [39m[90mbackward compatibility standard search has empty reference defaults[39m
+  [31;1m⨯[39;22m[90m [39m[90mextracted references normalized to empty array when null[39m
+  [31;1m⨯[39;22m[90m [39m[90mpartial results disabled by default[39m
+  [31;1m⨯[39;22m[90m [39m[90mpartial results enabled when requested[39m
+  [31;1m⨯[39;22m[90m [39m[90mpartial results stays empty when all fallback types exhausted[39m
+  [31;1m⨯[39;22m[90m [39m[90mreference weights cast to float[39m
+  [39;41;1m FAIL [39;49;22m[39m Tests\Feature\Ai\AiModelSeparationByPurposeTest[39m
+  [31;1m⨯[39;22m[90m [39m[90mfallback to config defaults when env unset[39m[90m                          [39m [90m0.04s[39m  
+  [39;41;1m FAIL [39;49;22m[39m Tests\Feature\HubAuthTest[39m
+  [31;1m⨯[39;22m[90m [39m[90mlogin authenticates and redirects to hub[39m[90m                            [39m [90m0.06s[39m  
+  [39;41;1m FAIL [39;49;22m[39m Tests\Feature\Indexing\IndexContextJobFastPathTest[39m
+  [31;1m⨯[39;22m[90m [39m[90mpre generated text skips gatekeeper and optimizer[39m[90m                   [39m [90m0.05s[39m  
+
+  [41;1m FAILED [49;22m [1mTests\Unit\Ai\Agents\ContextOptimizerAgentTest[22m [90m>[39m fallback model i…   
+  [41;1m FAILED [49;22m [1mTests\Unit\Ai\Agents\ContextOptimizerAgentTest[22m [90m>[39m does not fallbac…   
+  [41;1m FAILED [49;22m [1mTests\Unit\Ai\OpenAiCompatibleChatGatewayTest[22m [90m>[39m non streaming err…   
+  [41;1m FAILED [49;22m [1mTests\Unit\HorizonConfigTest[22m [90m>[39m supervisor index max processes res…   
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Unit\Search\CrossEntitySearchServic[22m… [41;1m BadMethodCallException [49;22m  
+  [41;1m FAILED [49;22m [1mTests\Feature\Ai\AiModelSeparationByPurposeTest[22m [90m>[39m fallback to con…   
+  [41;1m FAILED [49;22m [1mTests\Feature\HubAuthTest[22m [90m>[39m login authenticates and redirects to…    
+  [41;1m FAILED [49;22m [1mTests\Feature\Indexing\IndexConte[22m… [41;1m NoMatchingExpectationException [49;22m  
+
+  [90mTests:[39m    [33;1m1 deprecated[39;22m[90m,[39m[39m [39m[31;1m19 failed[39;22m[90m,[39m[39m [39m[33;1m2 warnings[39;22m[90m,[39m[39m [39m[33;1m1 skipped[39;22m[90m,[39m[39m [39m[32;1m1425 passed[39;22m[90m (9357 assertions)[39m

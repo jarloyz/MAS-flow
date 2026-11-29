@@ -292,6 +292,156 @@ class RunsTest(unittest.TestCase):
             self.assertEqual(unreadable["result"], "error")
 
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+CORE_BASELINE = [  # real contents of baseline.json (mudrais) on 2026-11-29
+    "Tests\\Feature\\Ai\\AiModelSeparationByPurposeTest > fallback to con…",
+    "Tests\\Feature\\HubAuthTest > login authenticates and redirects to…",
+    "Tests\\Unit\\Ai\\Agents\\ContextOptimizerAgentTest > does not fallbac…",
+    "Tests\\Unit\\Ai\\Agents\\ContextOptimizerAgentTest > fallback model i…",
+    "Tests\\Unit\\Ai\\OpenAiCompatibleChatGatewayTest > non streaming err…",
+    "Tests\\Unit\\HorizonConfigTest > supervisor index max processes res…",
+]
+ENTERPRISE_BASELINE = ["Mudrais\\Enterprise\\Tests\\Feature\\Shopify\\ShopifyAppTest > shopify…"]
+PROVISION = "Mudrais\\Enterprise\\Tests\\Feature\\Domains\\Saas\\Actions\\ProvisionTenantFromPlatformTest"
+
+
+class VerifyParserTest(unittest.TestCase):
+    """verify fails closed: the `Tests:` summary count, truncated names and the exit code decide, not only parsed names."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.log = Path(self._tmp.name) / "app.log"
+        self.project = {"name": "app", "tests": {"full": "run"}}
+
+    def verify(self, output: str, baseline: list[str], code: int = 1) -> dict:
+        return runs.verify_project(self.project, lambda t: t, baseline, self.log, lambda c, t: (code, output))
+
+    @staticmethod
+    def laravel(failed_lines: list[str], summary: str) -> str:
+        return "\n".join(failed_lines + ["", f"  Tests:    {summary}", "  Duration: 1.00s"])
+
+    def test_summary_count_is_read_wherever_failed_sits_in_the_list(self):
+        for summary, expected in [("1 deprecated, 19 failed, 2 warnings, 1 skipped, 1425 passed (9357 assertions)", 19),
+                                  ("3 failed, 120 passed (400 assertions)", 3), ("120 passed (400 assertions)", None)]:
+            self.assertEqual(runs.parse_summary(f"\x1b[90mTests:\x1b[39m    {summary}\n"), (True, expected))
+        self.assertEqual(runs.parse_summary("no summary here"), (False, None))
+
+    def test_truncated_class_line_is_recognised_and_attributed_to_its_class(self):
+        output = "\n".join([
+            "   FAIL  Tests\\Unit\\FooServiceTest",
+            "  ⨯ first case                      0.01s",
+            "  ✓ fine case",
+            "  ⨯ second case",
+            "   PASS  Tests\\Unit\\Other",
+            "  ⨯ not under a FAIL header",
+            "   FAILED  Tests\\Unit\\FooServic…  BadMethodCallException",
+            "   FAILED  Tests\\Unit\\FooServic…  BadMethodCallException",
+        ])
+        self.assertEqual(runs.extract_failures(output), ["Tests\\Unit\\FooServiceTest > first case",
+                                                          "Tests\\Unit\\FooServiceTest > second case"])
+
+    def test_truncated_line_without_a_unique_class_stays_unattributed(self):
+        output = "\n".join(["   FAIL  Tests\\Unit\\FooATest", "  ⨯ a", "   FAIL  Tests\\Unit\\FooBTest", "  ⨯ b",
+                            "   FAILED  Tests\\Unit\\Foo…", "   FAILED  Tests\\Unit\\Nowhere…"])
+        self.assertEqual(runs.extract_failures(output), [])
+        result = self.verify(self.laravel(output.splitlines(), "2 failed, 5 passed"), [])
+        self.assertEqual((result["failed"], result["summary_failed"], result["unattributed"], result["result"]),
+                         ([], 2, 2, "red"))
+
+    def test_class_headers_never_duplicate_a_failure_already_named(self):
+        output = "\n".join(["   FAIL  Tests\\Unit\\BarTest", "  ⨯ named case",
+                            "   FAILED  Tests\\Unit\\BarTest > named case…   ", "   FAILED  Tests\\Unit\\Bar…"])
+        self.assertEqual(runs.extract_failures(output), ["Tests\\Unit\\BarTest > named case…"])
+
+    def test_unattributed_above_baseline_count_is_red_even_when_every_name_is_known(self):
+        known = ["Tests\\A > one…", "Tests\\A > two…"]
+        output = self.laravel(["   FAILED  Tests\\A > one…   ", "   FAILED  Tests\\A > two…   ",
+                               "   FAILED  Tests\\Hidden…  Exception"], "3 failed, 9 passed")
+        result = self.verify(output, known)
+        self.assertEqual((result["regressions"], result["summary_failed"], result["unattributed"], result["result"]),
+                         ([], 3, 1, "red"))
+
+    def test_summary_not_above_baseline_count_stays_as_today_and_reports_unattributed(self):
+        known = ["Tests\\A > one…", "Tests\\A > two…", "Tests\\A > three…"]
+        output = self.laravel(["   FAILED  Tests\\A > one…   ", "   FAILED  Tests\\Hidden…  Exception"], "2 failed, 9 passed")
+        result = self.verify(output, known)
+        self.assertEqual((result["result"], result["unattributed"], result["regressions"]), ("green", 1, []))
+
+    def test_a_parsed_name_missing_from_the_baseline_is_red_and_named(self):
+        result = self.verify(self.laravel(["   FAILED  Tests\\A > brand new…   "], "1 failed, 9 passed"), CORE_BASELINE)
+        self.assertEqual((result["result"], result["regressions"], result["unattributed"]), ("red", ["Tests\\A > brand new…"], 0))
+
+    def test_non_zero_exit_without_a_summary_line_is_error(self):
+        self.assertEqual(self.verify("Segmentation fault", [])["result"], "error")
+        self.assertEqual(self.verify("PHP Fatal error: boom", CORE_BASELINE, code=255)["result"], "error")
+
+    def test_non_zero_exit_without_known_failures_is_never_green(self):
+        """A non-zero exit that no known failure explains is red. AC5 takes precedence for known reds: names within the
+        baseline count stay green on exit 1 (see test_summary_not_above_baseline_count_stays_as_today...)."""
+        no_count = self.verify("  Tests:    120 passed (400 assertions)", [], code=1)
+        self.assertEqual((no_count["result"], no_count["summary_failed"], no_count["failed"]), ("red", None, []))
+        unexplained = self.verify(self.laravel([], "7 failed, 9 passed"), CORE_BASELINE, code=1)
+        self.assertEqual((unexplained["result"], unexplained["unattributed"]), ("red", 7))
+
+    def test_summary_failures_with_zero_parsed_names_are_red_even_within_the_baseline_count(self):
+        blind = self.verify(self.laravel([], "2 failed, 9 passed"), CORE_BASELINE, code=1)
+        self.assertEqual((blind["result"], blind["failed"], blind["unattributed"]), ("red", [], 2))
+        zero_exit = self.verify(self.laravel([], "2 failed, 9 passed"), CORE_BASELINE, code=0)
+        self.assertEqual((zero_exit["result"], zero_exit["unattributed"]), ("red", 2))
+
+    def test_a_countless_later_summary_line_never_hides_the_failure_count(self):
+        self.assertEqual(runs.parse_summary("  Tests:    9 failed\n  Tests:    done"), (True, 9))
+        self.assertEqual(runs.parse_summary("  Tests:    3 failed, 1 passed\n  Tests:    9 failed"), (True, 9))
+        self.assertEqual(runs.parse_summary("  Tests:    9 failed\n  Tests:    3 failed"), (True, 9))
+        self.assertEqual(runs.parse_summary("  Tests:    done"), (True, None))
+        blind = self.verify("  Tests:    9 failed\n  Tests:    done", CORE_BASELINE, code=1)
+        self.assertEqual(blind["result"], "red")
+
+    def test_very_long_lines_are_skipped_quickly_and_do_not_change_the_result(self):
+        import time
+        output = "\n".join(["   FAIL  Tests\\A", "  ⨯ " + "x" * 100000 + " " * 8000, "  ⨯ real case",
+                            "   FAILED  Tests\\A…", "  Tests:    " + "9" * 100000 + " failed", "  Tests:    1 failed, 2 passed"])
+        started = time.monotonic()
+        failures, summary = runs.extract_failures(output), runs.parse_summary(output)
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual(failures, ["Tests\\A > real case"])
+        self.assertEqual(summary, (True, 1))
+
+    def test_zero_exit_with_no_failures_is_green(self):
+        result = self.verify("  Tests:    120 passed (400 assertions)", [], code=0)
+        self.assertEqual((result["result"], result["failed"], result["unattributed"]), ("green", [], 0))
+
+    def test_names_with_a_separator_are_byte_identical_to_the_baseline_strings(self):
+        output = self.laravel([f"   \x1b[41;1m FAILED \x1b[49;22m \x1b[1m{name.split(' > ')[0]}\x1b[22m \x1b[90m>\x1b[39m "
+                               f"{name.split(' > ')[1]}   " for name in CORE_BASELINE], "6 failed, 9 passed")
+        self.assertEqual(runs.extract_failures(output), sorted(CORE_BASELINE))
+        result = self.verify(output, CORE_BASELINE)
+        self.assertEqual((result["result"], result["regressions"], result["baseline_fixed"], result["unattributed"]), ("green", [], [], 0))
+
+    def replay(self, name: str, baseline: list[str]) -> dict:
+        return self.verify((FIXTURES / name).read_text(encoding="utf-8"), baseline)
+
+    def test_replay_2026_11_29_core_is_red_with_every_failure_named(self):
+        output = (FIXTURES / "verify_2026-11-29_core.txt").read_text(encoding="utf-8")
+        self.assertIn("\x1b[", output)
+        result = self.replay("verify_2026-11-29_core.txt", CORE_BASELINE)
+        self.assertEqual((result["result"], result["summary_failed"], len(result["failed"]), result["unattributed"]), ("red", 19, 19, 0))
+        self.assertTrue(set(CORE_BASELINE) <= set(result["failed"]))
+        self.assertEqual(len(result["regressions"]), 13)
+        self.assertIn("Tests\\Unit\\Search\\CrossEntitySearchServiceTest > reference weights cast to float", result["failed"])
+        self.assertIn("Tests\\Feature\\Indexing\\IndexContextJobFastPathTest > pre generated text skips gatekeeper and optimizer",
+                      result["failed"])
+        accepted = self.verify(output, result["failed"])  # after the Human accepts the parsed names the run is stable
+        self.assertEqual((accepted["result"], accepted["regressions"]), ("green", []))
+
+    def test_replay_2026_11_29_enterprise_is_red_with_two_named_failures(self):
+        result = self.replay("verify_2026-11-29_enterprise.txt", ENTERPRISE_BASELINE)
+        self.assertEqual((result["result"], result["summary_failed"], result["unattributed"]), ("red", 2, 0))
+        self.assertEqual(result["failed"], [f"{PROVISION} > provisions new tenant with correct user and credits",
+                                             f"{PROVISION} > uses synthetic email if email is taken"])
+
+
 class StatsTest(unittest.TestCase):
     EVENTS = [
         {"ts": "2026-01-01T10:00:00+00:00", "story": "HU-1", "track": "full", "agent": "planner", "status": "success"},
@@ -460,6 +610,38 @@ class CliTest(unittest.TestCase):
         self.assertIn(" red — ", log[1])
         self.assertIn(" green — ", log[-1])
         self.assertIn("regressions: 0", log[-1])
+
+    def test_verify_text_states_the_summary_count_and_the_unattributed_number(self):
+        config_file = self.root / "masflow.config.json"
+        config = json.loads(config_file.read_text(encoding="utf-8"))
+        config["projects"][0]["tests"]["full"] = ("echo '   FAILED  Tests\\A > x…'; echo '   FAILED  Tests\\Hidden…'; "
+                                                   "echo '  Tests:    2 failed, 3 passed'; exit 1")
+        config_file.write_text(json.dumps(config), encoding="utf-8")
+        (self.root / ".masflow" / "baseline.json").write_text(json.dumps({"app": ["Tests\\A > x…"]}), encoding="utf-8")
+
+        code, output = self.run_cli("verify")
+        result = json.loads(output)
+        project = result["data"]["projects"][0]
+        self.assertEqual((code, result["status"], project["result"]), (2, "rejected", "red"))
+        self.assertEqual((project["summary_failed"], project["unattributed"], project["regressions"]), (2, 1, []))
+        self.assertIn("failed 2 (parsed 1, unattributed 1, baseline 1,", result["handoff_log"])
+        self.assertIn("1 unattributed failure(s)", result["summary"])
+        log = (self.root / ".masflow" / "verify_log.md").read_text(encoding="utf-8").splitlines()
+        self.assertIn(" red — ", log[-1])
+        self.assertIn("unattributed 1", log[-1])
+
+    def test_verify_text_shows_baseline_not_failing_next_to_unattributed(self):
+        config_file = self.root / "masflow.config.json"
+        config = json.loads(config_file.read_text(encoding="utf-8"))
+        config["projects"][0]["tests"]["full"] = ("echo '   FAILED  Tests\\A > x…'; echo '   FAILED  Tests\\Hidden…'; "
+                                                   "echo '  Tests:    2 failed, 3 passed'; exit 1")
+        config_file.write_text(json.dumps(config), encoding="utf-8")
+        (self.root / ".masflow" / "baseline.json").write_text(json.dumps({"app": ["Tests\\A > x…", "Tests\\B > gone"]}), encoding="utf-8")
+
+        code, output = self.run_cli("verify")
+        result = json.loads(output)
+        self.assertEqual(result["data"]["projects"][0]["baseline_fixed"], ["Tests\\B > gone"])
+        self.assertIn("failed 2 (parsed 1, unattributed 1, baseline 2, baseline not failing 1,", result["handoff_log"])
 
 
 class RegressionTest(unittest.TestCase):

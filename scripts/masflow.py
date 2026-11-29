@@ -987,19 +987,33 @@ def cmd_verify(ws: Workspace, args: argparse.Namespace) -> None:
     errors = [r for r in results if r.get("result") == "error"]
     regressions = sum(len(r.get("regressions", [])) for r in results)
     off_main = [f"{r['project']} is on {r['branch']}" for r in results if r.get("branch") not in (main_branch, None)]
-    colour = "error" if errors else "red" if regressions else "green"
+    red = [r for r in results if r.get("result") == "red"]
+    unattributed = sum(r.get("unattributed", 0) for r in results if r.get("result") != "error")
+    colour = "error" if errors else "red" if red else "green"
+
+    def describe(r: dict) -> str:
+        if r.get("result") == "error":
+            return f"ERROR {r.get('error')}"
+        baseline_count, extra = len(baseline.get(r["project"], [])), ""
+        if r.get("unattributed"):
+            fixed = f", baseline not failing {len(r['baseline_fixed'])}" if r.get("baseline_fixed") else ""
+            return (f"failed {r['summary_failed']} (parsed {len(r['failed'])}, unattributed {r['unattributed']}, "
+                    f"baseline {baseline_count}{fixed}, {r['duration_s']}s)")
+        if r.get("result") == "red" and not r["failed"]:
+            extra = f", exit {r['exit_code']} unexplained"
+        return f"failed {len(r['failed'])} (baseline {baseline_count}{extra}, {r['duration_s']}s)"
+
     line = f"- {stamp:%Y-%m-%d %H:%M} {colour} — " + "; ".join(
-        f"{r['project']}@{r.get('commit')} "
-        + (f"ERROR {r.get('error')}" if r.get("result") == "error"
-           else f"failed {len(r['failed'])} (baseline {len(baseline.get(r['project'], []))}, {r['duration_s']}s)")
-        for r in results) + f"; regressions: {regressions}"
+        f"{r['project']}@{r.get('commit')} " + describe(r) for r in results) + f"; regressions: {regressions}"
+    if unattributed:
+        line += f"; unattributed: {unattributed}"
     log = ws.state("verify_log.md")
     previous = log.read_text(encoding="utf-8").rstrip("\n") if log.exists() else "# Verify log"
     log.write_text(previous + "\n" + line + "\n", encoding="utf-8")
 
-    status = "error" if errors else "rejected" if regressions else "warnings" if off_main else "success"
+    status = "error" if errors else "rejected" if red else "warnings" if off_main else "success"
     summary = (f"verify could not be evaluated for {', '.join(r['project'] for r in errors)}: delegate `tester` scope `verify` with the log files"
-               if errors else f"verify {colour}: {regressions} regression(s) across {len(results)} project(s)")
+               if errors else f"verify {colour}: {regressions} regression(s), {unattributed} unattributed failure(s) across {len(results)} project(s)")
     if off_main and not errors:
         summary += f" — not on {main_branch}: {', '.join(off_main)}"
     result = gitops.envelope(status, summary, {"projects": results, "verify_log": str(log), "baseline": str(baseline_file),
