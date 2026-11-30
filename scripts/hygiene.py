@@ -1,12 +1,17 @@
-"""Board hygiene: parse `board.md` into cards and lint the open ones.
+"""Board hygiene: parse `board.md` into cards, lint the open ones and detect leftovers.
 
-Pure functions over text: no git, no baseline, no CLI. Standard library only; never imports `masflow`.
+Board functions are pure over text. The filesystem and git detectors are read-only: git runs as an
+argv list (no shell) through `git_lines`, never writes, and never receives text taken from a spec.
+Standard library only; never imports `masflow`.
 """
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 RULES = (
     "no_track", "closure_marker", "blocked_incomplete", "duplicate_id",
@@ -22,6 +27,12 @@ _BOLD_LABEL = re.compile(r"^\*\*[^*\n]*:\*\*\s*")
 _FIELD = re.compile(r"^([a-z_]+):[ \t]*(.*)$")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 _SEPARATOR = " · "
+SPEC_GLOBS = ("archive/*/slices/slice-*.md", "parked/*/slice-*.md", "parked/*/slices/slice-*.md")
+_PARKED_PREFIX = "handoff.parked-"
+_SPEC_MARKER = "**Create/modify:**"
+_BACKTICKED_PATH = re.compile(r"`(/[^`\n]*)`")
+_NEXT_TOP_BULLET = re.compile(r"^- \*\*", re.MULTILINE)
+_GIT_TIMEOUT = 60
 
 
 class HygieneError(RuntimeError):
@@ -188,4 +199,221 @@ def lint_board(cards: list[Card]) -> list[Finding]:
         if len(lines) > 1:
             findings.append(Finding("duplicate_id", card_id, "lines " + ", ".join(str(n) for n in lines)))
     findings.sort(key=lambda f: (RULES.index(f.rule), f.id))
+    return findings
+
+
+# --------------------------------------------------------------------------- filesystem and git
+
+def parked_orphans(state_dir: Path, open_card_ids: set[str]) -> list[Finding]:
+    """`handoff.parked-<ID>.md` files whose <ID> is not an open card."""
+    findings: list[Finding] = []
+    for path in sorted(state_dir.glob(_PARKED_PREFIX + "*.md")):
+        if not path.is_file():
+            continue
+        card_id = path.name[len(_PARKED_PREFIX):-len(".md")]
+        if card_id not in open_card_ids:
+            findings.append(Finding("parked_orphan", card_id or path.name, path.name))
+    return findings
+
+
+def require_safe(kind: str, value: str) -> str:
+    """Reject a value that could be read as a git option or that holds NUL / control characters."""
+    if not value:
+        raise HygieneError(f"invalid {kind}: empty")
+    if value.startswith("-"):
+        raise HygieneError(f"invalid {kind} {value!r}: must not start with '-'")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise HygieneError(f"invalid {kind} {value!r}: holds a NUL or control character")
+    return value
+
+
+def git_lines(repo: Path, *args: str, nul: bool = False) -> list[str]:
+    """Run a read-only git command (argv, no shell) and return its non-empty output entries."""
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"}
+    command = ["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args]
+    try:
+        proc = subprocess.run(
+            command, capture_output=True, check=False, env=env, timeout=_GIT_TIMEOUT
+        )
+        output = proc.stdout.decode("utf-8", errors="strict")
+        stderr = proc.stderr.decode("utf-8", errors="replace").strip()
+    except subprocess.TimeoutExpired as exc:
+        raise HygieneError(f"git {' '.join(args)} timed out in {repo}") from exc
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        raise HygieneError(f"git {' '.join(args)} could not run in {repo}: {exc}") from exc
+    if proc.returncode != 0:
+        raise HygieneError(f"git {' '.join(args)} failed in {repo}: {stderr or proc.returncode}")
+    return [entry for entry in output.split("\0" if nul else "\n") if entry]
+
+
+def repo_root(path: Path) -> Path:
+    lines = git_lines(path, "rev-parse", "--show-toplevel")
+    if len(lines) != 1:
+        raise HygieneError(f"cannot resolve the repository root of {path}")
+    return Path(lines[0])
+
+
+def _checked_projects(projects: list[tuple[str, Path]]) -> None:
+    for name, path in projects:
+        require_safe("project name", name)
+        require_safe("project path", str(path))
+
+
+def _distinct_roots(projects: list[tuple[str, Path]]) -> list[tuple[str, Path]]:
+    """(first project name, repository root) once per repository."""
+    seen: set[Path] = set()
+    roots: list[tuple[str, Path]] = []
+    for name, path in projects:
+        root = repo_root(path)
+        if root not in seen:
+            seen.add(root)
+            roots.append((name, root))
+    return roots
+
+
+def _unmerged(projects: list[tuple[str, Path]], prefix: str, main: str) -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    for name, root in _distinct_roots(projects):
+        try:
+            git_lines(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{main}")
+        except HygieneError as exc:
+            raise HygieneError(f"branch '{main}' not found in {name}: {exc}") from exc
+        branches = git_lines(
+            root, "for-each-ref", "--format=%(refname:strip=2)",
+            f"--no-merged=refs/heads/{main}", "refs/heads/",
+        )
+        found.extend((name, branch) for branch in branches if branch.startswith(prefix))
+    return found
+
+
+def unmerged_branches(
+    projects: list[tuple[str, Path]], prefix: str, main: str, skip_story: str | None = None
+) -> list[Finding]:
+    require_safe("branch prefix", prefix)
+    require_safe("main branch", main)
+    if skip_story is not None:
+        require_safe("story", skip_story)
+    _checked_projects(projects)
+    skipped = None if skip_story is None else prefix + skip_story
+    return [
+        Finding("unmerged_branch", f"{name}:{branch}", f"not merged into {main}")
+        for name, branch in _unmerged(projects, prefix, main)
+        if branch != skipped
+    ]
+
+
+def spec_paths(spec_text: str) -> list[str]:
+    """Normalised absolute paths in backticks; spec text is untrusted, so paths are only compared as strings."""
+    start = spec_text.find(_SPEC_MARKER)
+    scope = spec_text
+    if start >= 0:
+        scope = spec_text[start + len(_SPEC_MARKER):]
+        following = _NEXT_TOP_BULLET.search(scope)
+        if following:
+            scope = scope[:following.start()]
+    paths: list[str] = []
+    for raw in _BACKTICKED_PATH.findall(scope):
+        if ".." in raw.split("/") or any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
+            continue
+        paths.append(os.path.normpath(raw))
+    return paths
+
+
+def _read_spec(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise HygieneError(f"cannot read slice spec {path}: {exc}") from exc
+
+
+def story_spec_paths(state_dir: Path, skip_story: str | None) -> dict[str, set[str]]:
+    """Paths named by archived and parked slice specs, by story (the directory name)."""
+    by_story: dict[str, set[str]] = {}
+    for pattern in SPEC_GLOBS:
+        for path in sorted(state_dir.glob(pattern)):
+            if not path.is_file():
+                continue
+            story = path.relative_to(state_dir).parts[1]
+            if story == skip_story:
+                continue
+            by_story.setdefault(story, set()).update(spec_paths(_read_spec(path)))
+    return by_story
+
+
+def dirty_files(root: Path) -> set[str]:
+    """Absolute normalised paths of unstaged, staged and untracked files of the repository at `root`."""
+    names: set[str] = set()
+    for args in (
+        ("diff", "--name-only", "-z"),
+        ("diff", "--name-only", "--cached", "-z"),
+        ("ls-files", "--others", "--exclude-standard", "-z"),
+    ):
+        names.update(git_lines(root, *args, nul=True))
+    return {os.path.normpath(os.path.join(str(root), name)) for name in names}
+
+
+def uncommitted_slice_files(
+    projects: list[tuple[str, Path]], paths_by_story: dict[str, set[str]]
+) -> list[Finding]:
+    _checked_projects(projects)
+    stories_by_path: dict[str, list[str]] = {}
+    for story, paths in sorted(paths_by_story.items()):
+        for path in paths:
+            stories_by_path.setdefault(path, []).append(story)
+    findings: list[Finding] = []
+    for name, root in _distinct_roots(projects):
+        for path in sorted(dirty_files(root)):
+            stories = stories_by_path.get(path)
+            if stories:
+                findings.append(
+                    Finding("uncommitted_slice", f"{name}:{os.path.relpath(path, root)}", ", ".join(stories))
+                )
+    return findings
+
+
+def story_leftovers(
+    state_dir: Path,
+    projects: list[tuple[str, Path]],
+    prefix: str,
+    main: str,
+    story: str,
+    cards: list[Card],
+) -> list[Finding]:
+    """What the story being closed leaves behind: its branch, its dirty slice files, follow-up cards, parked handoff."""
+    require_safe("branch prefix", prefix)
+    require_safe("main branch", main)
+    require_safe("story", story)
+    if story in (".", "..") or "/" in story or "\\" in story:
+        raise HygieneError(f"invalid story {story!r}: must be a plain name")
+    _checked_projects(projects)
+    findings: list[Finding] = []
+    branch = prefix + story
+    findings.extend(
+        Finding("leftover_branch", f"{name}:{found}", f"not merged into {main}")
+        for name, found in _unmerged(projects, prefix, main)
+        if found == branch
+    )
+    named: set[str] = set()
+    for spec in sorted((state_dir / "slices").glob("slice-*.md")):
+        if spec.is_file():
+            named.update(spec_paths(_read_spec(spec)))
+    for name, root in _distinct_roots(projects):
+        for path in sorted(dirty_files(root) & named):
+            findings.append(
+                Finding("leftover_slice_file", f"{name}:{os.path.relpath(path, root)}", story)
+            )
+    tag = re.compile(r"\b(?i:from|after)\s+" + re.escape(story) + r"(?![\w-])")
+    for card in cards:
+        if not card.is_open or not tag.search(card.text):
+            continue
+        track = track_of(card)
+        missing = [] if has_capability(card) else ["cap"]
+        if track is None or track in ("", "?"):
+            missing.append("track")
+        if missing:
+            detail = "missing: " + ", ".join(missing)
+            findings.extend(Finding("leftover_card", card_id, detail) for card_id in _ids_of(card))
+    parked = state_dir / f"{_PARKED_PREFIX}{story}.md"
+    if parked.is_file():
+        findings.append(Finding("leftover_parked", story, parked.name))
     return findings
