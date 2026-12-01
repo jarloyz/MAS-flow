@@ -23,10 +23,13 @@ LOG_LIMIT = 3
 LINE_CAP = 2000
 MAX_FILE_BYTES = 4_000_000
 MARK = "…"
+NO_TITLE = "(no title)"
 
 PIPELINE_KEYS = ("story", "title", "phase", "status", "current_slice", "next_agent", "next_task")
 
-_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_STRING_SEQUENCE = re.compile(r"\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)")
+_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ESCAPE = re.compile(r"\x1b[ -/]*[0-~]")
 _SPACES = re.compile(r"\s+")
 _DROPPED = frozenset(("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
 _VARIATION = frozenset(list(range(0xFE00, 0xFE10)) + list(range(0xE0100, 0xE01F0)))
@@ -38,7 +41,9 @@ _VERIFY_LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) (green|red|error)
 def clean(text: object, limit: int = FIELD_MAX) -> str:
     """Make a value safe to render: no control or invisible characters, no angle brackets, bounded length."""
     value = str(text)[:LINE_CAP]
-    value = _OSC.sub("", value)
+    value = _STRING_SEQUENCE.sub("", value)
+    value = _CSI.sub("", value)
+    value = _ESCAPE.sub("", value)
     value = runs.ANSI.sub("", value)
     value = _SPACES.sub(" ", value)
     value = "".join(
@@ -118,12 +123,17 @@ def _title(card: hygiene.Card) -> str:
     rest = rest.lstrip()
     if rest.startswith("~~"):
         rest = rest[2:]
+    spans: list[str] = []
     while True:
         match = _LEADING_SPAN.match(rest)
         if match is None:
             break
+        spans.append(match.group(0).strip()[2:-2])
         rest = rest[match.end():]
-    return clean(rest.split(" · ", 1)[0])
+    title = "" if rest.lstrip().startswith("·") else clean(rest.split(" · ", 1)[0])
+    if not title:
+        title = clean(" ".join(part for part in spans if part.strip()))
+    return title or NO_TITLE
 
 
 def _columns_present(text: str) -> list[str]:

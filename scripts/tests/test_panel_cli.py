@@ -193,6 +193,20 @@ class TestPanelRenderers(PanelCliCase):
         self.assertIn("…", panel.render_compact(long_field))
         self.assertIn("—", panel.render_compact(long_field))
 
+    def test_text_and_compact_show_titles_without_leading_spans(self) -> None:
+        board = (
+            "# Board\n\n## Ready\n- [R-1] **(P1)** **(nota)** Real title \u00b7 track: full\n"
+            "- [R-2] **(P2)** **(only)** \u00b7 track: full\n"
+        )
+        self.state(board=board)
+        for flags in ((), ("--compact",)):
+            code, out = self.run_cli(*flags)
+            self.assertEqual(code, 0)
+            self.assertIn("R-1 Real title", out)
+            self.assertNotIn("**", out)
+            self.assertRegex(out, r"R-2 \S+")
+            self.assertIn("R-2 (P2) (only)", out)
+
     def test_render_text_on_raw_dict_does_not_crash(self) -> None:
         raw = {"pipeline": {"available": False, "reason": "missing"}, "board": {"available": False, "reason": "missing"},
                "hygiene": {"available": False, "reason": "x"}, "verify": {"available": False, "reason": "y"}, "plan": None}
@@ -248,6 +262,38 @@ class TestPanelRenderers(PanelCliCase):
         self.state()
         self.assertNotEqual(self.run_cli("--json", "--line")[0], 0)
         self.assertNotEqual(self.run_cli("--compact", "--line")[0], 0)
+
+
+class TestHygieneCliUnchanged(PanelCliCase):
+    def hygiene_json(self) -> tuple[int, list[str]]:
+        argv = sys.argv
+        sys.argv = ["masflow.py", "--workspace", str(self.root), "hygiene", "--json"]
+        out = io.StringIO()
+        code = 0
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                masflow.main()
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+        finally:
+            sys.argv = argv
+        rows = json.loads(out.getvalue())["data"]["rows"]
+        return code, sorted(f"{rule}:{card}" for rule, row in rows.items() for card in row["new"])
+
+    def test_hygiene_cli_findings_are_the_same_around_a_panel_run(self) -> None:
+        pad = "w" * 2100
+        board = (
+            f"# Board\n\n## Blocked\n- [B-1] **(P1)** {pad} \u00b7 track: full \u00b7 owner: me \u00b7 next: go"
+            " \u00b7 review: 2999-01-01\n\n## Ready\n- [R-1] **(P1)** No track card\n"
+            "- [R-2] **(P2)** **(only)** \u00b7 track: full\n"
+        )
+        self.state(board=board)
+        before = self.hygiene_json()
+        self.assertEqual(self.run_cli("--compact")[0], 0)
+        after = self.hygiene_json()
+        self.assertEqual(before, after)
+        self.assertEqual(before[1], ["no_track:R-1"])
+        self.assertNotEqual(before[0], 0)
 
 
 if __name__ == "__main__":

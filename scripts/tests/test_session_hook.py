@@ -79,6 +79,13 @@ class PanelOutputTest(HookCase):
         self.assertEqual(out, expected + "\n")
         self.assertNotIn("MAS-Flow state —", out)
 
+    def test_hook_shows_span_only_title_with_card_id(self) -> None:
+        board = "# Board\n\n## Ready\n- [R-1] **(P1)** **(only)** \u00b7 track: full\n"
+        self.make_state(board=board)
+        out = self.run_main().decode("utf-8")
+        self.assertIn("R-1 (P1) (only)", out)
+        self.assertNotIn("**", out)
+
     def test_output_stays_within_25_lines_and_2048_bytes(self) -> None:
         h = fx.hostile()
         cards = "".join(f"- [R-{n}] **(P1)** {h} card {n} · track: full · cap: X\n" for n in range(30))
