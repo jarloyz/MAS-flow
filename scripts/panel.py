@@ -18,6 +18,8 @@ import state
 
 FIELD_MAX = 120
 READY_LIMIT = 7
+PROMPT_MAX = 200
+LOG_LIMIT = 3
 LINE_CAP = 2000
 MAX_FILE_BYTES = 4_000_000
 MARK = "…"
@@ -247,6 +249,185 @@ def _verify(state_dir: Path, now: datetime) -> dict:
     }
 
 
+# --------------------------------------------------------------------------- plan
+
+_CELL_SPLIT = re.compile(r"(?<!\\)\|")
+_SEPARATOR_CELL = re.compile(r"^\s*:?-+:?\s*$")
+_BACKTICKED = re.compile(r"`([^`]+)`")
+_CHECKBOX = re.compile(r"^- \[([ xX])\]\s*(.*)$")
+_DATED = re.compile(r"^- (\d{4}-\d{2}-\d{2}\b.*)$")
+
+
+def _sections(text: str) -> list[tuple[str, list[str]]]:
+    sections: list[tuple[str, list[str]]] = []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            sections.append((line[3:].strip(), []))
+        elif sections:
+            sections[-1][1].append(line)
+    return sections
+
+
+def _heading_override(plan_config: dict, key: str) -> str | None:
+    value = plan_config.get(key)
+    if isinstance(value, str) and value.strip():
+        return value.strip().lower()
+    return None
+
+
+def _candidates(
+    sections: list[tuple[str, list[str]]], prefix: str | None
+) -> list[tuple[str, list[str]]]:
+    if prefix is None:
+        return sections
+    return [item for item in sections if item[0].lower().startswith(prefix)]
+
+
+def _table_rows(lines: list[str]) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cells = _CELL_SPLIT.split(stripped)[1:]
+        if cells and not cells[-1].strip():
+            cells.pop()
+        cells = [cell.replace("\\|", "|").strip() for cell in cells]
+        if cells and all(_SEPARATOR_CELL.match(cell) for cell in cells):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def _card_column(header: list[str]) -> int | None:
+    lowered = [cell.lower() for cell in header]
+    if "card" in lowered:
+        return lowered.index("card")
+    for index, cell in enumerate(lowered):
+        if cell not in ("", "#"):
+            return index
+    return None
+
+
+def _queue_rows(lines: list[str]) -> list[tuple[str, str]] | None:
+    """`[(card, prompt)]` of a section's table, or None when the section holds no table with a data row."""
+    rows = _table_rows(lines)
+    if len(rows) < 2:
+        return None
+    header, data = rows[0], rows[1:]
+    column = _card_column(header)
+    if column is None:
+        return None
+    result: list[tuple[str, str]] = []
+    for cells in data:
+        if len(cells) < len(header):
+            continue
+        card, last = cells[column], cells[-1]
+        found = _BACKTICKED.search(last)
+        result.append((card, found.group(1) if found else last))
+    return result
+
+
+def _is_struck(card: str) -> bool:
+    return len(card) >= 4 and card.startswith("~~") and card.endswith("~~")
+
+
+def _plan_queue(
+    sections: list[tuple[str, list[str]]], prefix: str | None, pipeline: dict, board: dict
+) -> dict:
+    done = set(board["done_ids"]) if board.get("available") else set()
+    story = pipeline.get("story") if pipeline.get("available") else None
+    for _, lines in _candidates(sections, prefix):
+        rows = _queue_rows(lines)
+        if rows is None:
+            continue
+        for card, prompt in rows:
+            shown = clean(card)
+            if not shown or _is_struck(card) or shown in done:
+                continue
+            return {"available": True, "next": {
+                "card": shown, "prompt": clean(prompt, PROMPT_MAX),
+                "in_progress": story is not None and story == shown,
+            }}
+        return {"available": True, "next": None}
+    return _unavailable("not found")
+
+
+def _plan_human_tasks(sections: list[tuple[str, list[str]]], prefix: str | None) -> dict:
+    for _, lines in _candidates(sections, prefix):
+        matches = [_CHECKBOX.match(line) for line in lines]
+        found = [match for match in matches if match is not None]
+        if not found:
+            continue
+        return {
+            "available": True,
+            "open": [clean(match.group(2), PROMPT_MAX) for match in found if match.group(1) == " "],
+        }
+    return _unavailable("not found")
+
+
+def _plan_log(sections: list[tuple[str, list[str]]], prefix: str | None) -> dict:
+    for _, lines in reversed(_candidates(sections, prefix)):
+        found = [match for match in (_DATED.match(line) for line in lines) if match is not None]
+        if found:
+            return {
+                "available": True,
+                "last": [clean(match.group(1), PROMPT_MAX) for match in found[-LOG_LIMIT:]],
+            }
+    return _unavailable("not found")
+
+
+def _plan_path(state_dir: Path, config: dict) -> tuple[str, Path] | None:
+    """`(display name, resolved path)`, or None when the plan file is refused (RC3)."""
+    name: object = "plan.md"
+    panel_config = config.get("panel") if isinstance(config, dict) else None
+    if isinstance(config, dict) and "panel" in config and not isinstance(panel_config, dict):
+        return None
+    if isinstance(panel_config, dict) and "plan" in panel_config:
+        plan_config = panel_config["plan"]
+        if not isinstance(plan_config, dict):
+            return None
+        if "file" in plan_config:
+            name = plan_config["file"]
+    if not isinstance(name, str) or not name.strip():
+        return None
+    relative = Path(name)
+    if relative.is_absolute() or ".." in relative.parts:
+        return None
+    try:
+        resolved = (state_dir / relative).resolve()
+        root = state_dir.resolve()
+        resolved.relative_to(root)
+    except (ValueError, OSError):
+        return None
+    return name, resolved
+
+
+def _plan(state_dir: Path, config: dict, pipeline: dict, board: dict) -> dict | None:
+    target = _plan_path(state_dir, config)
+    if target is None:
+        return _unavailable("refused")
+    name, path = target
+    if not path.exists():
+        return None
+    if not path.is_file():
+        return _unavailable("refused")
+    text, reason = _read_capped(path)
+    if text is None:
+        return _unavailable(reason or "unreadable")
+    panel_config = config.get("panel") if isinstance(config, dict) else None
+    plan_config = panel_config.get("plan") if isinstance(panel_config, dict) else None
+    overrides = plan_config if isinstance(plan_config, dict) else {}
+    sections = _sections(text)
+    return {
+        "available": True,
+        "file": clean(name),
+        "queue": _plan_queue(sections, _heading_override(overrides, "queue"), pipeline, board),
+        "human_tasks": _plan_human_tasks(sections, _heading_override(overrides, "human_tasks")),
+        "log": _plan_log(sections, _heading_override(overrides, "log")),
+    }
+
+
 # --------------------------------------------------------------------------- build
 
 def build(state_dir: Path, config: dict, *, now: datetime | None = None) -> dict:
@@ -287,11 +468,16 @@ def build(state_dir: Path, config: dict, *, now: datetime | None = None) -> dict
     except Exception:
         verify = _unavailable("unreadable")
 
+    try:
+        plan = _plan(state_dir, config, pipeline, board)
+    except Exception:
+        plan = _unavailable("unreadable")
+
     return {
         "generated_at": moment.replace(microsecond=0).isoformat(),
         "pipeline": pipeline,
         "board": board,
         "hygiene": hygiene_section,
         "verify": verify,
-        "plan": None,
+        "plan": plan,
     }
