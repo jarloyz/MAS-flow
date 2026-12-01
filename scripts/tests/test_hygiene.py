@@ -496,6 +496,8 @@ class BaselineCase(GitCase):
 
     def write_board(self, text: str = "# Board\n\n## Inbox\n") -> None:
         (self.state / "board.md").write_text(text, encoding="utf-8")
+        digest, _ = hygiene.write_snapshot(self.state, hygiene.build_snapshot(self.state, text))
+        hygiene.state.append_event(self.state, {"board_snapshot_sha256": digest})
 
     def raw_baseline(self, raw: bytes) -> None:
         """Write bytes as the baseline AND record their digest, so only the content is at fault."""

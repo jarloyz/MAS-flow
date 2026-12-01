@@ -544,6 +544,174 @@ def load_baseline(state_dir: Path) -> dict:
     return parsed
 
 
+# --------------------------------------------------------------------------- board text loss
+
+TEXT_LOSS_RULE = "board_text_loss"
+SNAPSHOT_NAME = "board_snapshot.json"
+CARD_ARCHIVE_DIR = "board_archive"
+META_FIELDS = ("track", "cap", "owner", "next", "review")
+NO_ID_KEY = "(no id)"
+_SNAPSHOT_KEYS = {"version", "cards", "archive"}
+_LIST_MARKER = re.compile(r"^[-*+]\s+")
+_STRUCK_HEAD = re.compile(r"^~~(\[[^\]]*\])~~")
+_CHECKBOX = re.compile(r"^\[[ xX]\](?:\s+|$)")
+_BOLD_NAME = re.compile(r"^\*\*([^*\n]*):\*\*")
+_UNSAFE_NAME_CHARS = re.compile(r"[^\w.+-]+", re.ASCII)
+_ARCHIVE_NAME_MAX = 100
+
+
+def card_key(raw_id: str) -> str:
+    return " ".join(raw_id.split())
+
+
+def card_archive_name(key: str) -> str:
+    """File name for a card key: the key itself when it is already plain, else a sanitised prefix plus a digest."""
+    safe = _UNSAFE_NAME_CHARS.sub("-", key).strip("-.")
+    if safe == key and 1 <= len(safe) <= _ARCHIVE_NAME_MAX:
+        return safe + ".md"
+    digest = hashlib.sha256(key.encode("utf-8", errors="surrogatepass")).hexdigest()[:8]
+    return (safe[:_ARCHIVE_NAME_MAX] or "card") + "-" + digest + ".md"
+
+
+def card_archive_path(state_dir: Path, key: str) -> Path:
+    return state_dir / CARD_ARCHIVE_DIR / card_archive_name(key)
+
+
+def _is_meta_segment(segment: str) -> bool:
+    field_match = _FIELD.match(segment)
+    if field_match and field_match.group(1) in META_FIELDS:
+        return True
+    bold = _BOLD_NAME.match(segment)
+    return bool(bold) and bold.group(1).strip().lower() in META_FIELDS
+
+
+def text_units(text: str) -> frozenset[str]:
+    """Whitespace-normalised pieces of text a card carries, minus markers and metadata fields."""
+    units: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        line = _LIST_MARKER.sub("", line, count=1)
+        struck = _STRUCK_HEAD.match(line)
+        if struck:
+            line = struck.group(1) + line[struck.end():]
+        line = _CHECKBOX.sub("", line, count=1)
+        for segment in line.split("·"):
+            segment = " ".join(segment.split())
+            if segment and not _is_meta_segment(segment):
+                units.add(segment)
+    return frozenset(units)
+
+
+def board_texts(board_text: str) -> dict[str, list[str]]:
+    """Card key -> raw texts in board order; un-indented lines inside a card belong to `NO_ID_KEY`."""
+    texts: dict[str, list[str]] = {}
+    for card in parse_board(board_text):
+        lines = card.text.split("\n")
+        groups: list[tuple[str, list[str]]] = [(card_key(card.raw_id), [lines[0]])]
+        for line in lines[1:]:
+            if line[:1].isspace():
+                groups[-1][1].append(line)
+            else:
+                groups.append((NO_ID_KEY, [line]))
+        for key, group in groups:
+            texts.setdefault(key, []).append("\n".join(group))
+    return texts
+
+
+def archive_units(state_dir: Path) -> dict[str, list[str]]:
+    directory = state_dir / CARD_ARCHIVE_DIR
+    if directory.is_symlink():
+        raise HygieneError(f"card archive {directory} is a symlink")
+    if not directory.exists():
+        return {}
+    units: dict[str, list[str]] = {}
+    try:
+        entries = sorted(directory.iterdir())
+    except OSError as exc:
+        raise HygieneError(f"cannot read card archive {directory}: {exc}") from exc
+    for path in entries:
+        if path.suffix != ".md":
+            continue
+        if path.is_symlink():
+            raise HygieneError(f"card archive file {path} is a symlink")
+        if not path.is_file():
+            continue
+        try:
+            content = path.read_bytes().decode("utf-8")
+        except OSError as exc:
+            raise HygieneError(f"cannot read card archive file {path}: {exc}") from exc
+        except UnicodeDecodeError as exc:
+            raise HygieneError(f"card archive file {path} is not valid UTF-8: {exc}") from exc
+        units[path.name] = sorted(text_units(content))
+    return units
+
+
+def build_snapshot(state_dir: Path, board_text: str) -> dict:
+    return {"version": 1, "cards": board_texts(board_text), "archive": archive_units(state_dir)}
+
+
+def write_snapshot(state_dir: Path, data: dict) -> tuple[str, bool]:
+    """Atomic write of the snapshot when its bytes change; the caller records the digest event and holds any lock."""
+    text = json.dumps(data, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    raw = text.encode("utf-8")
+    path = state_dir / SNAPSHOT_NAME
+    try:
+        unchanged = path.read_bytes() == raw
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        state.write_atomic(path, text)
+    return hashlib.sha256(raw).hexdigest(), not unchanged
+
+
+def _snapshot_malformed(why: str) -> HygieneError:
+    return HygieneError(f"snapshot {SNAPSHOT_NAME} is malformed: {why}")
+
+
+def _string_lists(value: object) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(key, str) and isinstance(items, list) and all(isinstance(item, str) for item in items)
+        for key, items in value.items()
+    )
+
+
+def load_snapshot(state_dir: Path) -> dict:
+    """Read the snapshot; every defect (missing, unreadable, malformed, altered) is a HygieneError cause."""
+    path = state_dir / SNAPSHOT_NAME
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise HygieneError(f"cannot read snapshot {path}: {exc}") from exc
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise HygieneError(f"snapshot {path} is not valid UTF-8: {exc}") from exc
+    except ValueError as exc:
+        raise HygieneError(f"snapshot {path} is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict) or set(data) != _SNAPSHOT_KEYS:
+        raise _snapshot_malformed("expected an object with exactly " + ", ".join(sorted(_SNAPSHOT_KEYS)))
+    if type(data["version"]) is not int or data["version"] != 1:
+        raise _snapshot_malformed("unsupported version")
+    if not _string_lists(data["cards"]) or not _string_lists(data["archive"]):
+        raise _snapshot_malformed("cards and archive must map strings to lists of strings")
+    try:
+        events = state.read_events(state_dir)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise HygieneError(f"cannot read events to verify the snapshot digest: {exc}") from exc
+    recorded = None
+    for event in events:
+        if isinstance(event, dict) and "board_snapshot_sha256" in event:
+            recorded = event["board_snapshot_sha256"]
+    if recorded is None:
+        raise HygieneError("snapshot has no digest record in events.jsonl: it must be written again")
+    if recorded != hashlib.sha256(raw).hexdigest():
+        raise HygieneError("snapshot sha256 does not match the last recorded digest: edited by hand?")
+    return {"version": 1, "cards": data["cards"], "archive": data["archive"]}
+
+
 # --------------------------------------------------------------------------- collect
 
 def collect(
