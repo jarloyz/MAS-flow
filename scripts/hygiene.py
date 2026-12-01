@@ -31,6 +31,7 @@ _CLOSURE = re.compile(
 _BOLD_LABEL = re.compile(r"^\*\*[^*\n]*:\*\*\s*")
 _FIELD = re.compile(r"^([a-z_]+):[ \t]*(.*)$")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+_PRIORITY = re.compile(r"\*\*\((P\d)\)\*\*")
 _SEPARATOR = " · "
 SPEC_GLOBS = ("archive/*/slices/slice-*.md", "parked/*/slice-*.md", "parked/*/slices/slice-*.md")
 _PARKED_PREFIX = "handoff.parked-"
@@ -59,6 +60,33 @@ class Card:
     @property
     def is_open(self) -> bool:
         return self.column != "Done"
+
+    @property
+    def owner(self) -> str | None:
+        return _field(self, "owner")
+
+    @property
+    def next_action(self) -> str | None:
+        return _field(self, "next")
+
+    @property
+    def review(self) -> str | None:
+        return _field(self, "review")
+
+    @property
+    def review_date(self) -> date | None:
+        prefix = (self.review or "")[:10]
+        if not _ISO_DATE.match(prefix):
+            return None
+        try:
+            return date.fromisoformat(prefix)
+        except ValueError:
+            return None
+
+    @property
+    def priority(self) -> str | None:
+        match = _PRIORITY.search(self.text.split("\n", 1)[0])
+        return match.group(1) if match else None
 
 
 @dataclass(frozen=True)

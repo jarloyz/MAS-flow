@@ -44,6 +44,7 @@ import hygiene  # noqa: E402
 import related_tests  # noqa: E402
 import runs  # noqa: E402
 import state  # noqa: E402
+from state import parse_scalar, split_front_matter  # noqa: E402
 import stats  # noqa: E402
 
 MASFLOW_DIR = Path(__file__).resolve().parents[1]
@@ -78,37 +79,6 @@ PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
 def die(msg: str) -> None:
     print(f"masflow: {msg}", file=sys.stderr)
     sys.exit(1)
-
-
-def parse_scalar(raw: str):
-    raw = raw.strip()
-    if raw.startswith("[") and raw.endswith("]"):
-        return [item.strip().strip("'\"") for item in raw[1:-1].split(",") if item.strip()]
-    if raw in ("null", "~", ""):
-        return None
-    if raw in ("true", "false"):
-        return raw == "true"
-    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
-        return raw[1:-1]
-    return raw
-
-
-def split_front_matter(text: str) -> tuple[dict, str]:
-    """Parse a flat YAML front matter block (key: value, inline lists). Returns (meta, body)."""
-    if not text.startswith("---\n"):
-        return {}, text
-    end = text.find("\n---\n", 4)
-    if end == -1:
-        return {}, text
-    meta: dict = {}
-    for line in text[4:end].splitlines():
-        if not line.strip() or line.lstrip().startswith("#") or ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        if not value.strip().startswith(('"', "'")):  # a quoted value may contain " #"
-            value = value.split(" #", 1)[0]
-        meta[key.strip()] = parse_scalar(value)
-    return meta, text[end + 5:].lstrip("\n")
 
 
 def yaml_quote(value: str) -> str:
