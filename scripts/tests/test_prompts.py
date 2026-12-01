@@ -87,6 +87,39 @@ class RenderTest(unittest.TestCase):
             self.assertIn("a red `archive-story`", skill)
             self.assertRegex(skill, r"ratchets the baseline down[^\n]*never added[^\n]*only the Human's accept adds ids")
 
+    def test_role_prompts_state_the_no_text_loss_rule(self):
+        archive = "`board_archive/<card id>.md`"
+        texts = {name: (masflow.CORE_DIR / f"{name}.md").read_text(encoding="utf-8") for name in ("planner", "documenter", "orchestrator")}
+        for name, text in texts.items():
+            self.assertIn("new", text, name)
+            self.assertIn("segment or sub-bullet", text, name)
+        self.assertIn(archive, texts["documenter"])
+        self.assertIn(archive, texts["orchestrator"])
+        keep_lines = [line for line in texts["documenter"].splitlines() if "keep 20" in line]
+        self.assertEqual(len(keep_lines), 1)
+        self.assertIn(archive, keep_lines[0])
+        self.assertIn("trim", keep_lines[0])
+        self.assertIn("`board_text_loss`", texts["orchestrator"])
+        self.assertIn("board_snapshot.json", texts["orchestrator"])
+
+    def test_generated_skill_names_the_card_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
+            config["runtimes"] = ["claude-code"]
+            ws = masflow.Workspace(Path(tmp), config)
+            agents = masflow.resolve_agents(ws)
+            values = masflow.placeholder_values(ws, agents)
+            masflow.RUNTIMES["claude-code"](ws, agents, values)
+            skill = (Path(tmp) / ".claude" / "skills" / "masflow" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("board_archive/<card id>.md", skill)
+            self.assertIn("board_text_loss", skill)
+            for name in ("documenter", "planner"):
+                generated = (Path(tmp) / ".claude" / "agents" / f"{name}.md").read_text(encoding="utf-8")
+                if name == "documenter":
+                    self.assertIn("board_archive/<card id>.md", generated)
+                else:
+                    self.assertIn("never rewrite, shorten or remove an existing card", generated)
+
 
 class ProtocolConsistencyTest(unittest.TestCase):
     def test_agents_only_use_canonical_statuses(self):

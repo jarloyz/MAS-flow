@@ -97,7 +97,7 @@ The merge is yours to trigger — no Human gate — but only when everything is 
                                that the next one should start in a fresh session. It refuses on a new hygiene
                                finding or a leftover of the story: a Human gate, never a retry; show what it
                                named. A green run ratchets the baseline down (fixed ids removed, never added); only the Human's accept adds ids. `hygiene-accept` and `hygiene-override` are Human-only (terminal + typed
-                               count): never run them.
+                               count): never run them. Both also go red on `board_text_loss` or a missing `board_snapshot.json`: a Human gate; never create or edit the snapshot.
 ```
 
 ### Verify (full suites, once a day and before any production deploy)
@@ -186,7 +186,7 @@ Agents start with **no memory**. Every delegation must be self-contained, and sm
 
 1. One `{{MASFLOW_CLI}} log` call: `--agent`, `--status`, `--message` (the agent's `handoff_log`, one line), plus `--set` for the front matter keys that changed: `capability` (from the planner), `phase`, `status`, `current_slice`, `next_agent`, `next_task`. `updated_by` and `updated_at` are set for you.
 2. **Waiting on the Human:** whenever you stop at a Human gate, `--set status=awaiting_human` and write the pending question in `next_task` as one plain line with its options (e.g. `Elegir opción: A rápida (1 slice) | B completa (4 slices)`), in {{HUMAN_LANGUAGE}}. External read-only tools (status bots, reminders) show exactly that line. When the Human answers, log the answer (`--agent human`) and set `status` back.
-3. Board: card → **In Progress** at story start; → **Blocked** when the story waits on the Human for more than the current turn (park) or is rolled back; never move to Done (documenter does it).
+3. Board: card → **In Progress** at story start; → **Blocked** when the story waits on the Human for more than the current turn (park) or is rolled back; never move to Done (documenter does it). A moved card keeps its whole text; a note is a new `·` segment or sub-bullet; to shorten, first archive the full card in `board_archive/<card id>.md`.
 4. Persist agent outputs that have no writer of their own, briefly: researcher pointers → §2; unresolved findings → §5 Open Issues (one line each: gate, severity, file:line, required action). Detail stays in the agent result, which you pass on to the executor — not in the handoff.
 
 ---

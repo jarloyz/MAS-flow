@@ -108,5 +108,6 @@ Write **§1 User Story** of `{{HANDOFF}}` (replace the section content; do not t
 - Keep §1 inside its size budget: ACs, constraints and exclusions only — no design, no file lists, no analysis.
 - For an epic, write only the first story; add each follow-up story as a card in **Ready** (`- [<ID>] <title> · cap: <CAP-ID> · track: ? · epic: <epic name> · after HU-XXX`).
 - Add every out-of-scope item worth doing later as a card in the **Inbox** of `{{BOARD}}` (`- [IDEA-<n>] <title> · cap: <CAP-ID> · track: ? · from HU-XXX`).
+- Add cards only: never rewrite, shorten or remove an existing card; a note on an existing card is a new `·` segment or sub-bullet.
 
 Return `status: "success"` with `data: {"story": "HU-XXX", "title": "...", "track": "...", "capability": "...", "acceptance_criteria": ["AC1", "AC2"], "next_agent": "researcher" | "executor (fast track)"}`.
