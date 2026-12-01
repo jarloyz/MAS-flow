@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -460,6 +463,364 @@ class LeftoverTest(GitCase):
         self.assertEqual([("leftover_card", "B"), ("leftover_card", "D")], self.ids(found))
         self.assertEqual("missing: cap, track", found[0].detail)
         self.assertEqual("missing: cap", found[1].detail)
+
+
+ALL_ON = {rule: True for rule in hygiene.RULES}
+
+
+def finds(**rules: list[str]) -> dict[str, list[hygiene.Finding]]:
+    """Findings for every rule; the keyword names the rules that hold ids."""
+    return {rule: [hygiene.Finding(rule, card_id) for card_id in rules.get(rule, [])] for rule in hygiene.RULES}
+
+
+class BaselineCase(GitCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.path = self.state / hygiene.BASELINE_NAME
+        self.config: dict = {}
+        self.raw_projects = [("app", str(self.repo), self.repo)]
+
+    def accept(self, found=None, enabled=None, names=("app",), reason="because", **kwargs) -> dict[str, int]:
+        return hygiene.accept(
+            self.state, found if found is not None else finds(), [], enabled or ALL_ON,
+            list(names), reason, **kwargs,
+        )
+
+    def report(self, found, baseline=None, enabled=None, names=("app",), errors=()) -> hygiene.Report:
+        if baseline is None:
+            baseline = hygiene.load_baseline(self.state)
+        return hygiene.evaluate(found, list(errors), baseline, enabled or ALL_ON, list(names))
+
+    def events(self) -> list[dict]:
+        return hygiene.state.read_events(self.state)
+
+    def write_board(self, text: str = "# Board\n\n## Inbox\n") -> None:
+        (self.state / "board.md").write_text(text, encoding="utf-8")
+
+    def raw_baseline(self, raw: bytes) -> None:
+        """Write bytes as the baseline AND record their digest, so only the content is at fault."""
+        self.path.write_bytes(raw)
+        hygiene.state.append_event(self.state, {"baseline_sha256": hashlib.sha256(raw).hexdigest()})
+
+
+class BaselineRatchetTest(BaselineCase):
+    def test_new_id_is_red_when_count_did_not_grow(self) -> None:
+        self.accept(finds(closure_marker=["A", "B"]))
+        report = self.report(finds(closure_marker=["A", "C"]))
+        row = report.rows["closure_marker"]
+        self.assertEqual((2, 2), (row["count"], row["baseline"]))
+        self.assertEqual(["C"], row["new"])
+        self.assertEqual(["B"], row["fixed"])
+        self.assertFalse(report.green)
+
+    def test_red_run_leaves_baseline_byte_identical(self) -> None:
+        self.accept(finds(closure_marker=["A", "B"]))
+        before, events = self.path.read_bytes(), self.events()
+        report = self.report(finds(closure_marker=["A", "C"]))
+        self.assertEqual({}, hygiene.ratchet(self.state, report))
+        errored = self.report(finds(closure_marker=["A"]), errors=["git broke"])
+        self.assertEqual({}, hygiene.ratchet(self.state, errored))
+        self.assertEqual(before, self.path.read_bytes())
+        self.assertEqual(events, self.events())
+
+    def test_green_run_removes_fixed_ids_never_adds(self) -> None:
+        self.accept(finds(closure_marker=["A", "B"], no_track=["X"]))
+        original = hygiene.load_baseline(self.state)
+        report = self.report(finds(closure_marker=["A"], no_track=["X"]))
+        self.assertTrue(report.green)
+        self.assertEqual({"closure_marker": ["B"]}, hygiene.ratchet(self.state, report))
+        after = hygiene.load_baseline(self.state)
+        self.assertEqual({"A"}, after["findings"]["closure_marker"])
+        self.assertEqual({"X"}, after["findings"]["no_track"])
+        for key in ("accepted_at", "reason", "rules", "projects"):
+            self.assertEqual(original[key], after[key])
+        last = self.events()[-1]
+        self.assertEqual(("hygiene_ratchet", "masflow"), (last["mode"], last["agent"]))
+        self.assertEqual({}, hygiene.ratchet(self.state, self.report(finds(closure_marker=["A"], no_track=["X"]))))
+        self.assertEqual(2, len(self.events()))
+
+    def test_missing_baseline_still_shows_counts(self) -> None:
+        report = hygiene.evaluate(finds(no_track=["A", "B"]), [], None, ALL_ON, ["app"])
+        self.assertEqual((2, None), (report.rows["no_track"]["count"], report.rows["no_track"]["baseline"]))
+        self.assertFalse(report.green)
+
+
+class BaselineLoadTest(BaselineCase):
+    def test_bad_baseline_is_red_with_cause(self) -> None:
+        valid = {
+            "version": 1, "accepted_at": "t", "reason": "r", "rules": {}, "projects": [], "findings": {},
+        }
+
+        def dumped(**changes: object) -> bytes:
+            return json.dumps({**valid, **changes}).encode("utf-8")
+
+        cases = [
+            ("no file", None, "cannot read"),
+            ("directory", "dir", "cannot read"),
+            ("invalid utf-8", b"\xff\xfe\x00", "UTF-8"),
+            ("invalid json", b"{", "JSON"),
+            ("wrong shape", b"[]", "malformed"),
+            ("extra key", dumped(extra=1), "malformed"),
+            ("bad version", dumped(version=2), "malformed"),
+            ("non-string id", dumped(findings={"no_track": [1]}), "malformed"),
+            ("unknown rule", dumped(findings={"nope": []}), "malformed"),
+            ("unknown rule switch", dumped(rules={"nope": True}), "malformed"),
+            ("non-bool switch", dumped(rules={"no_track": "yes"}), "malformed"),
+        ]
+        for label, content, cause in cases:
+            with self.subTest(label):
+                if self.path.is_dir():
+                    self.path.rmdir()
+                elif self.path.exists():
+                    self.path.unlink()
+                if content == "dir":
+                    self.path.mkdir()
+                elif content is not None:
+                    self.raw_baseline(content)
+                with self.assertRaisesRegex(hygiene.HygieneError, cause):
+                    hygiene.load_baseline(self.state)
+
+    def test_absent_rule_in_findings_reads_as_empty(self) -> None:
+        self.raw_baseline(json.dumps({
+            "version": 1, "accepted_at": "t", "reason": "r", "rules": {},
+            "projects": [], "findings": {"no_track": ["A"]},
+        }).encode("utf-8"))
+        loaded = hygiene.load_baseline(self.state)
+        self.assertEqual({"A"}, loaded["findings"]["no_track"])
+        self.assertEqual(set(), loaded["findings"]["closure_marker"])
+
+    def test_hand_edited_baseline_is_red(self) -> None:
+        self.accept(finds(no_track=["A"]))
+        edited = json.loads(self.path.read_text(encoding="utf-8"))
+        edited["findings"]["no_track"].append("SNEAKED")
+        self.path.write_text(json.dumps(edited, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(hygiene.HygieneError, "sha256"):
+            hygiene.load_baseline(self.state)
+
+    def test_baseline_without_digest_record_is_red(self) -> None:
+        self.accept(finds(no_track=["A"]))
+        (self.state / "events.jsonl").unlink()
+        with self.assertRaisesRegex(hygiene.HygieneError, "digest record"):
+            hygiene.load_baseline(self.state)
+        hygiene.state.append_event(self.state, {"mode": "other"})
+        with self.assertRaisesRegex(hygiene.HygieneError, "digest record"):
+            hygiene.load_baseline(self.state)
+
+    def test_every_write_records_its_digest(self) -> None:
+        self.accept(finds(no_track=["A", "B"]), extra={"note": "n"})
+        first_bytes = self.path.read_bytes()
+        hygiene.ratchet(self.state, self.report(finds(no_track=["A"])))
+        recorded = [e for e in self.events() if "baseline_sha256" in e]
+        self.assertEqual(2, len(recorded))
+        self.assertEqual("n", recorded[0]["note"])
+        self.assertEqual(hashlib.sha256(first_bytes).hexdigest(), recorded[0]["baseline_sha256"])
+        self.assertEqual(hashlib.sha256(self.path.read_bytes()).hexdigest(), recorded[1]["baseline_sha256"])
+        self.assertIsNone(recorded[0]["story"])
+        self.path.write_bytes(first_bytes)  # an older, once-valid baseline is no longer the recorded one
+        with self.assertRaises(hygiene.HygieneError):
+            hygiene.load_baseline(self.state)
+
+
+class AcceptTest(BaselineCase):
+    def test_accept_writes_findings_rules_projects(self) -> None:
+        enabled = {**ALL_ON, "unmerged_branch": False}
+        found = finds(no_track=["B", "A"], unmerged_branch=["app:x"])
+        counts = self.accept(found, enabled, names=("zeta", "app"), reason="  why  ")
+        self.assertEqual(2, counts["no_track"])
+        self.assertEqual(0, counts["unmerged_branch"])
+        text = self.path.read_text(encoding="utf-8")
+        self.assertTrue(text.endswith("\n"))
+        data = json.loads(text)
+        self.assertEqual(1, data["version"])
+        self.assertEqual("why", data["reason"])
+        self.assertEqual(["app", "zeta"], data["projects"])
+        self.assertEqual(["A", "B"], data["findings"]["no_track"])
+        self.assertEqual([], data["findings"]["unmerged_branch"])
+        self.assertIs(False, data["rules"]["unmerged_branch"])
+        self.assertIs(True, data["rules"]["no_track"])
+        self.assertIn('\n  "version"', text)
+        self.assertEqual(hygiene.state.read_events(self.state)[-1]["agent"], "human")
+
+    def test_accept_refuses_blank_reason_and_errors(self) -> None:
+        self.accept(finds(no_track=["A"]))
+        before, events = self.path.read_bytes(), self.events()
+        with self.assertRaises(hygiene.HygieneError):
+            self.accept(finds(no_track=["A", "B"]), reason="   ")
+        with self.assertRaises(hygiene.HygieneError):
+            hygiene.accept(self.state, finds(), ["git broke"], ALL_ON, ["app"], "because")
+        self.assertEqual(before, self.path.read_bytes())
+        self.assertEqual(events, self.events())
+
+    def test_baseline_write_is_atomic_and_locked(self) -> None:
+        self.accept(finds(no_track=["A"]))
+        before, events = self.path.read_bytes(), self.events()
+        depth = []
+        real_locked = hygiene.state.locked
+
+        @contextlib.contextmanager
+        def tracked(state_dir):
+            with real_locked(state_dir):
+                depth.append(1)
+                try:
+                    yield
+                finally:
+                    depth.pop()
+
+        def failing(path, text):
+            self.assertEqual([1], depth)  # the write happens inside the lock
+            raise OSError("disk full")
+
+        with mock.patch("hygiene.state.locked", tracked), mock.patch("hygiene.state.write_atomic", failing):
+            with self.assertRaises(OSError):
+                self.accept(finds(no_track=["A", "B"]))
+        self.assertEqual(before, self.path.read_bytes())
+        self.assertEqual(events, self.events())
+        self.assertEqual([], depth)
+
+
+class RuleSwitchTest(BaselineCase):
+    def test_absent_key_means_every_rule_on(self) -> None:
+        for config in ({}, {"gates": {}}, {"gates": {"hygiene": {}}}, {"gates": []}):
+            self.assertEqual(ALL_ON, hygiene.enabled_rules(config))
+            self.assertEqual([], hygiene.config_problems(config))
+        partial = hygiene.enabled_rules({"gates": {"hygiene": {"no_track": False}}})
+        self.assertIs(False, partial["no_track"])
+        self.assertIs(True, partial["duplicate_id"])
+
+    def test_config_problems_unknown_rule_and_non_boolean(self) -> None:
+        for value in ("yes", 1, [], None):
+            config = {"gates": {"hygiene": {"no_track": value}}}
+            self.assertEqual(1, len(hygiene.config_problems(config)), value)
+            with self.assertRaises(hygiene.HygieneError):
+                hygiene.enabled_rules(config)
+        self.assertIn("nope", hygiene.config_problems({"gates": {"hygiene": {"nope": True}}})[0])
+        self.assertEqual(1, len(hygiene.config_problems({"gates": {"hygiene": []}})))
+        found, errors = hygiene.collect(
+            self.state, {"gates": {"hygiene": {"no_track": "yes"}}}, self.raw_projects, None
+        )
+        self.assertEqual(({}, 1), (found, len(errors)))
+
+    def test_git_rules_off_do_not_run_git(self) -> None:
+        self.write_board("# Board\n\n## Inbox\n- [A] t\n")
+        config = {"gates": {"hygiene": {"unmerged_branch": False, "uncommitted_slice": False}}}
+        with mock.patch("hygiene.subprocess.run") as run:
+            found, errors = hygiene.collect(self.state, config, self.raw_projects, "S1")
+            run.assert_not_called()
+        self.assertEqual([], errors)
+        self.assertNotIn("unmerged_branch", found)
+        self.assertNotIn("uncommitted_slice", found)
+        self.assertEqual(["A"], [f.id for f in found["no_track"]])
+
+    def test_rule_off_at_accept_is_off_and_green(self) -> None:
+        off = {**ALL_ON, "no_track": False}
+        self.accept(finds(), off)
+        report = self.report(finds(no_track=["A"]), enabled=off)
+        self.assertTrue(report.green)
+        row = report.rows["no_track"]
+        self.assertEqual((False, None, []), (row["enabled"], row["count"], row["new"]))
+        self.assertIn("no_track: off", report.render())
+
+    def test_rule_switched_off_after_accept_is_red(self) -> None:
+        self.accept(finds())
+        off = {**ALL_ON, "no_track": False}
+        report = self.report(finds(), enabled=off)
+        self.assertFalse(report.green)
+        self.assertEqual(1, len(report.drift))
+        self.assertIn("no_track", report.drift[0])
+        self.accept(finds(), off)
+        self.assertTrue(self.report(finds(), enabled=off).green)
+
+    def test_project_removed_after_accept_is_red(self) -> None:
+        self.accept(finds(), names=("app", "other"))
+        report = self.report(finds(), names=("app",))
+        self.assertFalse(report.green)
+        self.assertIn("other", report.drift[0])
+        self.accept(finds(), names=("app",))
+        self.assertTrue(self.report(finds(), names=("app",)).green)
+
+
+class CollectTest(BaselineCase):
+    def test_bad_board_is_red_with_cause(self) -> None:
+        board_path = self.state / "board.md"
+        cases = [
+            ("missing", None),
+            ("directory", "dir"),
+            ("invalid utf-8", b"\xff\xfe\x00"),
+            ("no column", b"# Board\n- [A] t\n"),
+        ]
+        for label, content in cases:
+            with self.subTest(label):
+                if board_path.is_dir():
+                    board_path.rmdir()
+                elif board_path.exists():
+                    board_path.unlink()
+                if content == "dir":
+                    board_path.mkdir()
+                elif content is not None:
+                    board_path.write_bytes(content)
+                found, errors = hygiene.collect(self.state, self.config, self.raw_projects, None)
+                self.assertEqual(1, len(errors))
+                self.assertTrue(errors[0].startswith("board:"))
+                for rule in (*hygiene.BOARD_RULES, "parked_orphan"):
+                    self.assertNotIn(rule, found)
+                self.assertIn("unmerged_branch", found)
+                report = hygiene.evaluate(found, errors, None, ALL_ON, ["app"])
+                self.assertFalse(report.green)
+                self.assertIsNone(report.rows["no_track"]["count"])
+
+    def test_git_failure_is_red_with_cause(self) -> None:
+        self.write_board()
+        plain = self.root / "plain"
+        plain.mkdir()
+        found, errors = hygiene.collect(self.state, self.config, [("plain", str(plain), plain)], None)
+        self.assertEqual(2, len(errors))
+        self.assertTrue(all("not a git repository" in cause for cause in errors))
+        self.assertIn("no_track", found)
+        self.assertNotIn("unmerged_branch", found)
+        self.assertFalse(hygiene.evaluate(found, errors, None, ALL_ON, ["plain"]).green)
+
+    def test_option_like_value_is_cause_and_git_never_runs(self) -> None:
+        self.write_board()
+        cases = {
+            "path": (self.config, [("app", "-x", self.repo)], None),
+            "prefix": ({"git": {"branch_prefix": "-x"}}, self.raw_projects, None),
+            "main": ({"git": {"main_branch": "-x"}}, self.raw_projects, None),
+            "story": (self.config, self.raw_projects, "-x"),
+        }
+        with mock.patch("hygiene.subprocess.run") as run:
+            for label, (config, projects, story) in cases.items():
+                with self.subTest(label):
+                    found, errors = hygiene.collect(self.state, config, projects, story)
+                    self.assertEqual({}, found)
+                    self.assertEqual(1, len(errors))
+                    self.assertIn("-x", errors[0])
+            run.assert_not_called()
+
+    def test_collect_finds_board_and_git_rules(self) -> None:
+        self.write_board("# Board\n\n## Inbox\n- [A] t\n")
+        unmerged_branch(self.repo, "masflow/S1")
+        (self.state / "handoff.parked-Z.md").write_text("x", encoding="utf-8")
+        found, errors = hygiene.collect(self.state, self.config, self.raw_projects, None)
+        self.assertEqual([], errors)
+        self.assertEqual(["A"], [f.id for f in found["no_track"]])
+        self.assertEqual(["Z"], [f.id for f in found["parked_orphan"]])
+        self.assertEqual(["app:masflow/S1"], [f.id for f in found["unmerged_branch"]])
+        skipped, _ = hygiene.collect(self.state, self.config, self.raw_projects, "S1")
+        self.assertEqual([], skipped["unmerged_branch"])
+
+
+class RenderTest(BaselineCase):
+    def test_render_escapes_control_characters(self) -> None:
+        self.accept(finds())
+        hostile = "\nhygiene: green"
+        found = {**finds(), "no_track": [hygiene.Finding("no_track", hostile, "d\r\nhygiene: green x")]}
+        report = self.report(found, errors=["cause\nhygiene: green"])
+        text = report.render()
+        self.assertFalse([line for line in text.splitlines() if line.startswith("hygiene:")])
+        self.assertIn("\\x0ahygiene: green", text)
+        self.assertIn("\\u2028", text)
+        self.assertIn("no_track: on count=1 baseline=0", text)
+        self.assertEqual(report.to_dict()["green"], report.green)
 
 
 if __name__ == "__main__":

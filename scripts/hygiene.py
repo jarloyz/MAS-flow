@@ -6,12 +6,17 @@ Standard library only; never imports `masflow`.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import subprocess
-from dataclasses import dataclass
+import unicodedata
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+
+import state
 
 RULES = (
     "no_track", "closure_marker", "blocked_incomplete", "duplicate_id",
@@ -33,6 +38,9 @@ _SPEC_MARKER = "**Create/modify:**"
 _BACKTICKED_PATH = re.compile(r"`(/[^`\n]*)`")
 _NEXT_TOP_BULLET = re.compile(r"^- \*\*", re.MULTILINE)
 _GIT_TIMEOUT = 60
+BASELINE_NAME = "hygiene_baseline.json"
+BOARD_RULES = ("no_track", "closure_marker", "blocked_incomplete", "duplicate_id")
+_BASELINE_KEYS = {"version", "accepted_at", "reason", "rules", "projects", "findings"}
 
 
 class HygieneError(RuntimeError):
@@ -417,3 +425,317 @@ def story_leftovers(
     if parked.is_file():
         findings.append(Finding("leftover_parked", story, parked.name))
     return findings
+
+
+# --------------------------------------------------------------------------- rule switches
+
+def config_problems(config: dict) -> list[str]:
+    """Problems of `gates.hygiene`; an absent key means every rule is on."""
+    gates = config.get("gates")
+    if not isinstance(gates, dict) or "hygiene" not in gates:
+        return []
+    switches = gates["hygiene"]
+    if not isinstance(switches, dict):
+        return ["gates.hygiene must be an object of rule: true|false"]
+    problems = []
+    for key, value in switches.items():
+        if key not in RULES:
+            problems.append(f"gates.hygiene.{key}: unknown rule (known: {', '.join(RULES)})")
+        elif not isinstance(value, bool):
+            problems.append(f"gates.hygiene.{key}: must be true or false, got {value!r}")
+    return problems
+
+
+def enabled_rules(config: dict) -> dict[str, bool]:
+    problems = config_problems(config)
+    if problems:
+        raise HygieneError("; ".join(problems))
+    gates = config.get("gates")
+    switches = gates.get("hygiene", {}) if isinstance(gates, dict) else {}
+    return {rule: switches.get(rule, True) for rule in RULES}
+
+
+# --------------------------------------------------------------------------- baseline
+
+def _serialise(data: dict) -> str:
+    payload = {
+        **data,
+        "rules": {rule: data["rules"][rule] for rule in sorted(data["rules"])},
+        "projects": sorted(set(data["projects"])),
+        "findings": {rule: sorted(set(data["findings"][rule])) for rule in sorted(data["findings"])},
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+
+
+def write_baseline(
+    state_dir: Path, data: dict, mode: str, agent: str, extra: dict | None = None
+) -> str:
+    """The ONLY writer of the baseline: atomic write plus one event carrying its digest. Takes no lock."""
+    text = _serialise(data)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    state.write_atomic(state_dir / BASELINE_NAME, text)
+    event = {
+        "ts": state.now(), "story": None, "agent": agent, "mode": mode, "status": "success",
+        "message": f"{mode}: {data.get('reason', '')}", "baseline_sha256": digest,
+    }
+    state.append_event(state_dir, {**event, **(extra or {})})
+    return digest
+
+
+def _malformed(why: str) -> HygieneError:
+    return HygieneError(f"baseline {BASELINE_NAME} is malformed: {why}")
+
+
+def _parse_baseline(data: object) -> dict:
+    if not isinstance(data, dict) or set(data) != _BASELINE_KEYS:
+        raise _malformed("expected an object with exactly " + ", ".join(sorted(_BASELINE_KEYS)))
+    if type(data["version"]) is not int or data["version"] != 1:
+        raise _malformed("unsupported version")
+    if not isinstance(data["accepted_at"], str) or not isinstance(data["reason"], str):
+        raise _malformed("accepted_at and reason must be strings")
+    rules, projects, findings = data["rules"], data["projects"], data["findings"]
+    if not isinstance(rules, dict) or any(
+        rule not in RULES or not isinstance(value, bool) for rule, value in rules.items()
+    ):
+        raise _malformed("rules must map known rule names to true|false")
+    if not isinstance(projects, list) or any(not isinstance(name, str) for name in projects):
+        raise _malformed("projects must be a list of strings")
+    if not isinstance(findings, dict):
+        raise _malformed("findings must be an object")
+    parsed: dict[str, set[str]] = {rule: set() for rule in RULES}
+    for rule, ids in findings.items():
+        if rule not in RULES:
+            raise _malformed(f"findings holds an unknown rule {rule!r}")
+        if not isinstance(ids, list) or any(not isinstance(card_id, str) for card_id in ids):
+            raise _malformed(f"findings.{rule} must be a list of strings")
+        parsed[rule] = set(ids)
+    return {
+        "version": 1, "accepted_at": data["accepted_at"], "reason": data["reason"],
+        "rules": dict(rules), "projects": list(projects), "findings": parsed,
+    }
+
+
+def load_baseline(state_dir: Path) -> dict:
+    """Read the baseline; every defect (missing, unreadable, malformed, altered) is a HygieneError cause."""
+    path = state_dir / BASELINE_NAME
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise HygieneError(f"cannot read baseline {path}: {exc}") from exc
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise HygieneError(f"baseline {path} is not valid UTF-8: {exc}") from exc
+    except ValueError as exc:
+        raise HygieneError(f"baseline {path} is not valid JSON: {exc}") from exc
+    parsed = _parse_baseline(data)
+    try:
+        events = state.read_events(state_dir)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise HygieneError(f"cannot read events to verify the baseline digest: {exc}") from exc
+    recorded = None
+    for event in events:
+        if isinstance(event, dict) and "baseline_sha256" in event:
+            recorded = event["baseline_sha256"]
+    if recorded is None:
+        raise HygieneError("baseline has no digest record in events.jsonl: accept it again")
+    if recorded != hashlib.sha256(raw).hexdigest():
+        raise HygieneError("baseline sha256 does not match the last recorded digest: edited by hand? accept it again")
+    return parsed
+
+
+# --------------------------------------------------------------------------- collect
+
+def collect(
+    state_dir: Path, config: dict, projects: list[tuple[str, str, Path]], story: str | None
+) -> tuple[dict[str, list[Finding]], list[str]]:
+    """Findings of the enabled rules; whatever cannot be evaluated becomes a cause, never an exception."""
+    try:
+        enabled = enabled_rules(config)
+    except HygieneError as exc:
+        return {}, [str(exc)]
+    git_config = config.get("git")
+    git_config = git_config if isinstance(git_config, dict) else {}
+    prefix = git_config.get("branch_prefix", "masflow/")
+    main = git_config.get("main_branch", "main")
+    causes: list[str] = []
+    checks: list[tuple[str, object]] = [("branch prefix", prefix), ("main branch", main)]
+    if story is not None:
+        checks.append(("story", story))
+    for name, raw_path, _ in projects:
+        checks.extend([("project name", name), ("project path", raw_path)])
+    for kind, value in checks:
+        try:
+            if not isinstance(value, str):
+                raise HygieneError(f"invalid {kind} {value!r}: must be a string")
+            require_safe(kind, value)
+        except HygieneError as exc:
+            causes.append(str(exc))
+    if causes:
+        return {}, causes
+    resolved = [(name, path) for name, _, path in projects]
+    found: dict[str, list[Finding]] = {}
+
+    if any(enabled[rule] for rule in (*BOARD_RULES, "parked_orphan")):
+        try:
+            cards = parse_board((state_dir / "board.md").read_text(encoding="utf-8"))
+            lint = lint_board(cards)
+            for rule in BOARD_RULES:
+                if enabled[rule]:
+                    found[rule] = [item for item in lint if item.rule == rule]
+            if enabled["parked_orphan"]:
+                found["parked_orphan"] = parked_orphans(state_dir, open_ids(cards))
+        except (HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
+            causes.append(f"board: {exc}")
+    if enabled["unmerged_branch"]:
+        try:
+            found["unmerged_branch"] = unmerged_branches(resolved, prefix, main, story)
+        except (HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
+            causes.append(f"unmerged_branch: {exc}")
+    if enabled["uncommitted_slice"]:
+        try:
+            found["uncommitted_slice"] = uncommitted_slice_files(
+                resolved, story_spec_paths(state_dir, story)
+            )
+        except (HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
+            causes.append(f"uncommitted_slice: {exc}")
+    return found, causes
+
+
+# --------------------------------------------------------------------------- report
+
+def _escape(text: object) -> str:
+    out = []
+    for char in str(text):
+        if unicodedata.category(char) in ("Cc", "Zl", "Zp"):
+            code = ord(char)
+            out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+@dataclass
+class Report:
+    rows: dict[str, dict]
+    errors: list[str] = field(default_factory=list)
+    drift: list[str] = field(default_factory=list)
+
+    @property
+    def green(self) -> bool:
+        return not self.errors and not self.drift and not any(row["new"] for row in self.rows.values())
+
+    def to_dict(self) -> dict:
+        return {"green": self.green, "rows": self.rows, "errors": self.errors, "drift": self.drift}
+
+    def render(self) -> str:
+        lines = []
+        for rule, row in self.rows.items():
+            count = "-" if row["count"] is None else str(row["count"])
+            base = "-" if row["baseline"] is None else str(row["baseline"])
+            lines.append(f"{rule}: {'on' if row['enabled'] else 'off'} count={count} baseline={base}")
+            for card_id in row["new"]:
+                detail = row["details"].get(card_id, "")
+                lines.append(f"  new {_escape(card_id)}" + (f" ({_escape(detail)})" if detail else ""))
+        lines.extend(f"error: {_escape(cause)}" for cause in self.errors)
+        lines.extend(f"drift: {_escape(cause)}" for cause in self.drift)
+        return "\n".join(lines)
+
+
+def evaluate(
+    found: dict[str, list[Finding]],
+    errors: list[str],
+    baseline: dict | None,
+    enabled: dict[str, bool],
+    project_names: list[str],
+) -> Report:
+    errors = list(errors)
+    if baseline is None and not errors:
+        errors.append("no baseline loaded")
+    rows: dict[str, dict] = {}
+    drift: list[str] = []
+    for rule in RULES:
+        on = enabled.get(rule, True)
+        items = found.get(rule) if on else None
+        ids = None if items is None else {item.id for item in items}
+        known = None if baseline is None else baseline["findings"][rule]
+        new: list[str] = []
+        fixed: list[str] = []
+        if ids is not None and known is not None:
+            new = sorted(ids - known)
+            fixed = sorted(known - ids)
+        details = {item.id: item.detail for item in items or [] if item.id in new}
+        rows[rule] = {
+            "enabled": on, "count": None if ids is None else len(ids),
+            "baseline": None if known is None else len(known),
+            "new": new, "fixed": fixed, "details": details,
+        }
+        if baseline is not None and baseline["rules"].get(rule) and not on:
+            drift.append(f"rule {rule} was on when the baseline was accepted and is off now: accept again")
+    if baseline is not None:
+        for name in baseline["projects"]:
+            if name not in project_names:
+                drift.append(f"project {name} is in the baseline and no longer configured: accept again")
+    return Report(rows, errors, drift)
+
+
+# --------------------------------------------------------------------------- ratchet and accept
+
+def ratchet(state_dir: Path, report: Report) -> dict[str, list[str]]:
+    """A green run drops the ids that are gone; it never adds one and never writes on a red run."""
+    if not report.green:
+        return {}
+    wanted = {rule: row["fixed"] for rule, row in report.rows.items() if row["fixed"]}
+    if not wanted:
+        return {}
+    with state.locked(state_dir):
+        baseline = load_baseline(state_dir)
+        removed: dict[str, list[str]] = {}
+        findings: dict[str, list[str]] = {}
+        for rule in RULES:
+            ids = baseline["findings"][rule]
+            gone = ids & set(wanted.get(rule, ()))
+            if gone:
+                removed[rule] = sorted(gone)
+            findings[rule] = sorted(ids - gone)
+        if not removed:
+            return {}
+        data = {
+            "version": 1, "accepted_at": baseline["accepted_at"], "reason": baseline["reason"],
+            "rules": baseline["rules"], "projects": baseline["projects"], "findings": findings,
+        }
+        write_baseline(
+            state_dir, data, "hygiene_ratchet", "masflow",
+            {"removed": {rule: len(ids) for rule, ids in removed.items()}},
+        )
+    return removed
+
+
+def accept(
+    state_dir: Path,
+    found: dict[str, list[Finding]],
+    errors: list[str],
+    enabled: dict[str, bool],
+    project_names: list[str],
+    reason: str,
+    *,
+    mode: str = "hygiene_accept",
+    agent: str = "human",
+    extra: dict | None = None,
+) -> dict[str, int]:
+    """Baseline := the current findings. Refused while anything could not be evaluated or without a reason."""
+    if errors:
+        raise HygieneError("cannot accept while the board cannot be evaluated: " + "; ".join(errors))
+    if not reason.strip():
+        raise HygieneError("accept needs a non-blank reason")
+    rules = {rule: bool(enabled.get(rule, True)) for rule in RULES}
+    findings = {
+        rule: sorted({item.id for item in found.get(rule, [])}) if rules[rule] else [] for rule in RULES
+    }
+    data = {
+        "version": 1, "accepted_at": state.now(), "reason": reason.strip(), "rules": rules,
+        "projects": sorted(set(project_names)), "findings": findings,
+    }
+    with state.locked(state_dir):
+        write_baseline(state_dir, data, mode, agent, extra)
+    return {rule: len(ids) for rule, ids in findings.items()}
