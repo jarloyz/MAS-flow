@@ -303,8 +303,9 @@ class BoundedHandoffTest(HookCase):
     def test_script_exits_zero_with_oversized_multibyte_handoff(self) -> None:
         base = handoff_text().encode("utf-8")
         cap = 65536
-        pad = b"x" * (1 if (cap - len(base) - 1) % 2 == 0 else 2)
-        # the cap lands in the middle of a 2-byte character
+        pad = b"x" * (1 if (cap - len(base) - 1) % 2 == 1 else 2)
+        # an odd number of bytes before the cap: the cap lands in the middle of a 2-byte character
+        self.assertEqual((cap - len(base) - len(pad)) % 2, 1)
         body = ("é" * 40000).encode("utf-8")
         (self.state / "handoff.md").write_bytes(base + pad + body)
         result = subprocess.run(
