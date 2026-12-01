@@ -148,7 +148,9 @@ class ProtocolConsistencyTest(unittest.TestCase):
         protocol = (ROOT / "docs" / "protocol.md").read_text(encoding="utf-8")
         for needle in ("story start: masflow.py hygiene", "needs_human", "before the planner", "archive-story",
                        "hygiene_baseline.json", "gates.hygiene", "hygiene-accept", "hygiene-override",
-                       "sha256", "Ratchet", "handoff.parked-<ID>.md", "parked/<ID>/slice-*.md", "masflow.py"):
+                       "sha256", "Ratchet", "handoff.parked-<ID>.md", "parked/<ID>/slice-*.md", "masflow.py",
+                       "board_snapshot.json", "board_archive/<card id>.md", "Eight rules", "rule set changed",
+                       "between two green runs", "`board_text_loss`"):
             self.assertIn(needle, protocol)
         for rule in hygiene.RULES:
             self.assertIn(f"`{rule}`", protocol)
@@ -158,6 +160,20 @@ class ProtocolConsistencyTest(unittest.TestCase):
         self.assertIn("`hygiene_baseline.json`", shared)
         self.assertIn("An open card needs `track:`", shared)
         self.assertIn("a follow-up card needs `cap:` and a track", shared)
+
+    def test_shared_protocol_and_board_template_state_the_no_text_loss_rule(self):
+        shared = (masflow.CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+        self.assertIn("`board_snapshot.json`", shared)
+        row = next(line for line in shared.splitlines() if line.startswith("| `board.md`"))
+        for needle in ("`board_archive/<card id>.md`", "shorten", "Done", "trim", "new", "path"):
+            self.assertIn(needle, row)
+        template = (masflow.TEMPLATES_DIR / "board.md").read_text(encoding="utf-8")
+        self.assertEqual(template.count("board_archive/<card id>.md"), 2)
+        self.assertIn("never inside existing text", template)
+        header = next(line for line in template.splitlines() if "board_archive/<card id>.md" in line and line.startswith(">"))
+        self.assertTrue(header.startswith("> "))
+        done = next(line for line in template.splitlines() if "board_archive/<card id>.md" in line and not line.startswith(">"))
+        self.assertTrue(done.startswith("_") and done.endswith("_"))
 
 
 class DriftTest(unittest.TestCase):
