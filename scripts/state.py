@@ -208,6 +208,34 @@ def read_events(state_dir: Path) -> list[dict]:
     return events
 
 
+def read_events_tail(state_dir: Path, max_bytes: int) -> tuple[list[dict], bool]:
+    """Events of the last `max_bytes` of events.jsonl plus whether the file was larger than that.
+
+    Same line splitting as `read_events`. When the file is truncated, everything through the first newline of the
+    window is dropped at byte level, so a cut line (or a line that starts exactly at the window start) never
+    reaches the parser. OSError and UnicodeDecodeError propagate; a missing file is `([], False)`.
+    """
+    path = state_dir / "events.jsonl"
+    try:
+        with path.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            truncated = size > max_bytes
+            handle.seek(max(size - max_bytes, 0))
+            raw = handle.read(max_bytes)
+    except FileNotFoundError:
+        return [], False
+    if truncated:
+        newline = raw.find(b"\n")
+        raw = b"" if newline < 0 else raw[newline + 1:]
+    events = []
+    for line in raw.decode("utf-8").splitlines():
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events, truncated
+
+
 def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 

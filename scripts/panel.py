@@ -22,6 +22,7 @@ PROMPT_MAX = 200
 LOG_LIMIT = 3
 LINE_CAP = 2000
 MAX_FILE_BYTES = 4_000_000
+EVENTS_TAIL_BYTES = 4_000_000
 MARK = "…"
 NO_TITLE = "(no title)"
 
@@ -205,7 +206,9 @@ def _hygiene(
     except OSError:
         return _hygiene_unknown("no baseline")
     try:
-        baseline = hygiene.load_baseline(state_dir)
+        baseline = hygiene.load_baseline(state_dir, events_max_bytes=EVENTS_TAIL_BYTES)
+    except hygiene.DigestOutOfWindow:
+        return _hygiene_unknown("too large")
     except hygiene.HygieneError:
         return _hygiene_unknown("no baseline")
     lint = hygiene.lint_board(cards)
