@@ -409,7 +409,7 @@ CLAUDE_ORCHESTRATOR_ADAPTER = """## RUNTIME: CLAUDE CODE
 You are the **main Claude Code session** running the `/masflow` skill. Invocation arguments: `$ARGUMENTS`
 
 - **Delegate** with the `Agent` tool: `subagent_type` = agent name from the roster; `prompt` = the delegation payload (section 5) as JSON plus one sentence of instruction. Subagents have no memory of this conversation.
-- **Mechanical steps** run with the `Bash` tool, one command per call, from `{{WORKSPACE}}`: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- **Mechanical steps** run with the `Bash` tool, one command per call, from `{{WORKSPACE}}`: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - Run dependent steps in the **foreground** (`run_in_background: false`). Launch the steps the pipeline marks as parallel (plan gates, story-close gates, `survey` per area, slices of one wave) as several `Agent` calls in **one message**.
 - **Per-mode models** (from `mode_models` in the config; the `model` parameter of the Agent call overrides the agent's own model for that call only):
 {{MODE_MODELS}}
@@ -465,8 +465,8 @@ def generate_claude(ws: Workspace, agents: dict[str, Agent], values: dict[str, s
         if agent.is_orchestrator:
             header = (
                 "---\nname: masflow\n"
-                f"description: {yaml_quote('MAS-Flow orchestrator. /masflow <goal|card> starts a story, /masflow next runs the next pipeline step from handoff.md, /masflow status and /masflow board show state, /masflow map [project|area] maps the product, /masflow verify runs the daily full suites, /masflow stats shows where the time goes. Delegates every task to MAS-Flow subagents; never writes code.')}\n"
-                'argument-hint: "<goal|card> | next | status | board | map [scope] | verify | stats"\n---\n\n'
+                f"description: {yaml_quote('MAS-Flow orchestrator. /masflow <goal|card> starts a story, /masflow next runs the next pipeline step from handoff.md, /masflow status and /masflow board show state, /masflow control runs control mode (panel, what is next, queue upkeep; never runs a story), /masflow map [project|area] maps the product, /masflow verify runs the daily full suites, /masflow stats shows where the time goes. Delegates every task to MAS-Flow subagents; never writes code.')}\n"
+                'argument-hint: "<goal|card> | next | status | board | control | map [scope] | verify | stats"\n---\n\n'
                 f"<!-- {GENERATED_MARK} — edit MAS-Flow/agents or {CONFIG_NAME}, then run `masflow.py sync` -->\n\n"
             )
             content = header + full_prompt(agent, values, CLAUDE_ORCHESTRATOR_ADAPTER)
@@ -527,7 +527,7 @@ def write_claude_settings(ws: Workspace) -> list[str]:
     prefix = '"$CLAUDE_PROJECT_DIR"/' if not Path(hooks_rel).is_absolute() else ""
     ours = {
         "PreToolUse": {"matcher": "Bash", "hooks": [{"type": "command", "command": f"python3 {prefix}{hooks_rel}/command_guard.py"}]},
-        "SessionStart": {"hooks": [{"type": "command", "command": f"python3 {prefix}{hooks_rel}/handoff_status.py"}]},
+        "SessionStart": {"hooks": [{"type": "command", "command": f"python3 {prefix}{hooks_rel}/handoff_status.py", "timeout": 5}]},
     }
     if any(p.get("format_on_edit") for p in ws.config.get("projects", [])):
         ours["PostToolUse"] = {
@@ -581,10 +581,10 @@ def write_claude_memory(ws: Workspace, agents: dict[str, Agent]) -> list[str]:
 
 This workspace runs the **MAS-Flow** pipeline (methodology in `{MASFLOW_DIR.relative_to(ws.root) if MASFLOW_DIR.is_relative_to(ws.root) else MASFLOW_DIR}/`).
 
-- `/masflow <goal|card>` starts a story (planner → options → you choose), `/masflow next` runs the next step, `/masflow status` / `/masflow board` show the state, `/masflow map [project|area]` maps the product (run it first on a new workspace).
+- `/masflow <goal|card>` starts a story (planner → options → you choose), `/masflow next` runs the next step, `/masflow status` / `/masflow board` show the state, `/masflow control` runs control mode, `/masflow map [project|area]` maps the product (run it first on a new workspace).
 - While running `/masflow`, the main session is the **orchestrator**: it delegates to the subagents below and edits only `{state}/` files.
 - Pipeline state: `{state}/handoff.md` (YAML front matter) and one spec per slice in `{state}/slices/`. Task flow: `{state}/board.md`. What the product does: `{state}/product_map.md` (capabilities `CAP-...`, every story links one). Lessons: `{state}/lessons.md` (Active Rules are binding).
-- Mechanical steps are commands, not agents: `{MASFLOW_CLI} log | git | checks | verify | hygiene | archive-story | stats` (`check` validates config, prompts and context budgets).
+- Mechanical steps are commands, not agents: `{MASFLOW_CLI} log | git | checks | verify | hygiene | archive-story | stats | panel` (`check` validates config, prompts and context budgets).
 - Agents are generated: edit `MAS-Flow/agents/` (methodology), `{state}/agents/` (project-specific) or `{CONFIG_NAME}`, then run `python3 MAS-Flow/scripts/masflow.py sync`.
 
 {chr(10).join(rows)}{standalone}
@@ -611,7 +611,7 @@ OPENCODE_STANDALONE_ADAPTER = """## RUNTIME: OPENCODE
 OPENCODE_ORCHESTRATOR_ADAPTER = """## RUNTIME: OPENCODE
 
 - You are the primary OpenCode agent. Delegate with the task tool (`subagent_type` = agent name) passing the delegation payload. Ask the Human directly at every gate, in {{HUMAN_LANGUAGE}}.
-- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - You may edit only files inside `{{STATE_DIR}}/` (always pass the absolute `filePath`); the handoff front matter and Execution Log only through `{{MASFLOW_CLI}} log`.
 """
 
