@@ -1089,6 +1089,27 @@ class HygieneCliTest(CliCase):
         archived_handoff = (self.state_dir / "archive" / "HU-1" / "handoff.md").read_text(encoding="utf-8")
         self.assertIn("hygiene override: owner accepted the risk (1 findings)", archived_handoff)
 
+    def test_override_question_escapes_the_story_id(self):
+        self.start_story()
+        self.set_board(self.CARD)
+        before = self.snapshot()
+        with self.typed("9\n"), mock.patch.object(masflow, "current_story", return_value="HU-1\x1b[2J\nfake"):
+            code, output = self.run_cli("hygiene-override", "--reason", "ship it")
+        self.assertEqual(code, 1, output)
+        self.assertIn("archive HU-1\\x1b[2J\\x0afake despite", output)
+        self.assertNotIn("\x1b", output)
+        self.assertNotIn("\nfake", output)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_terminal_attached_needs_stdin_and_stdout_terminals(self):
+        for stdin_tty, stdout_tty, expected in ((True, False, False), (False, True, False),
+                                                (False, False, False), (True, True, True)):
+            with self.subTest(stdin=stdin_tty, stdout=stdout_tty):
+                stdin, stdout = mock.Mock(), mock.Mock()
+                stdin.isatty.return_value, stdout.isatty.return_value = stdin_tty, stdout_tty
+                with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout):
+                    self.assertIs(masflow.terminal_attached(), expected)
+
     def test_archive_story_has_no_override_flag(self):
         self.start_story()
         self.set_board(self.CARD)

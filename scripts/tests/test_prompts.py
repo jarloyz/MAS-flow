@@ -85,6 +85,7 @@ class RenderTest(unittest.TestCase):
             self.assertRegex(skill, r"stop with `needs_human`[^\n]*before the planner")
             self.assertIn("`hygiene-accept` and `hygiene-override` are Human-only", skill)
             self.assertIn("a red `archive-story`", skill)
+            self.assertRegex(skill, r"ratchets the baseline down[^\n]*never added[^\n]*only the Human's accept adds ids")
 
 
 class ProtocolConsistencyTest(unittest.TestCase):

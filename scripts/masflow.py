@@ -1185,7 +1185,7 @@ def cmd_hygiene_override(ws: Workspace, args: argparse.Namespace) -> None:
     count = blocker_count(blockers)
     if not terminal_attached():
         refuse("hygiene override needs a terminal: only a person at a terminal can override")
-    question = f"Type {count} to archive {story} despite these {count} hygiene findings:"
+    question = f"Type {count} to archive {hygiene._escape(story)} despite these {count} hygiene findings:"
     if not human_confirms(str(count), question):
         refuse("hygiene override refused: the typed count did not match", blockers)
     record(ws, "human", "warnings", f"hygiene override: {reason} ({count} findings)", mode="hygiene_override",

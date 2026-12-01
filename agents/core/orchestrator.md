@@ -96,7 +96,7 @@ The merge is yours to trigger — no Human gate — but only when everything is 
 7. masflow archive-story       after the documenter succeeded. Then tell the Human the story is done and
                                that the next one should start in a fresh session. It refuses on a new hygiene
                                finding or a leftover of the story: a Human gate, never a retry; show what it
-                               named. `hygiene-accept` and `hygiene-override` are Human-only (terminal + typed
+                               named. A green run ratchets the baseline down (fixed ids removed, never added); only the Human's accept adds ids. `hygiene-accept` and `hygiene-override` are Human-only (terminal + typed
                                count): never run them.
 ```
 
