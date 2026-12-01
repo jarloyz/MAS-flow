@@ -213,6 +213,221 @@ class SnapshotStoreTest(unittest.TestCase):
             hygiene.load_snapshot(self.state)
 
 
+def snap(board_text: str = board(Inbox=""), **archive: list[str]) -> dict:
+    """Snapshot dict; archive keys use `_` for `.` (A_md)."""
+    return {
+        "version": 1,
+        "cards": hygiene.board_texts(board_text),
+        "archive": {name.replace("_", "."): units for name, units in archive.items()},
+    }
+
+
+GATES_EARLIER = board(Ready="\n".join([
+    "- [SHOPIFY-1120-GATES] Gates before 1120 · cap: CAP-SHOPIFY-01 · track: full",
+    "  - [ ] G1 run the sandbox scan",
+    "  - [x] G2 billing dry-run · decision: keep plan B",
+]))
+GATES_DONE = board(Done="- [SHOPIFY-1120-GATES] Gates before 1120 · DONE 2026-11-29")
+
+
+class TextLossTest(unittest.TestCase):
+    def test_unchanged_added_moved_reordered_have_no_finding(self) -> None:
+        text = board(
+            Ready="- [A] alpha · track: full\n  - [ ] step one\n- [B] beta · cap: C-1",
+            Inbox="- [C] gamma",
+        )
+        earlier = snap(text)
+        variants = {
+            "same": text,
+            "added text": text.replace("- [C] gamma", "- [C] gamma\n  - extra line"),
+            "new card": text + "\n- [N] brand new",
+            "column move": board(
+                Ready="- [B] beta · cap: C-1",
+                In_Progress="- [A] alpha · track: full\n  - [ ] step one",
+                Inbox="- [C] gamma",
+            ),
+            "reorder": board(
+                Ready="- [B] beta · cap: C-1\n- [A] alpha · track: full\n  - [ ] step one",
+                Inbox="- [C] gamma",
+            ),
+            "whitespace": text.replace("step one", "step   one"),
+            "checkbox": text.replace("[ ] step one", "[x] step one"),
+            "meta changed": text.replace("track: full", "track: fast").replace("cap: C-1", "cap: C-2"),
+        }
+        for label, variant in variants.items():
+            with self.subTest(label):
+                self.assertEqual([], hygiene.text_loss(earlier, snap(variant)))
+
+    def test_removed_line_names_card_snapshot_and_archive(self) -> None:
+        earlier = snap(board(Ready="- [HU-1] head\n  - keep me\n  - lose me"))
+        current = snap(board(Ready="- [HU-1] head\n  - keep me"))
+        (finding,) = hygiene.text_loss(earlier, current)
+        self.assertEqual(hygiene.TEXT_LOSS_RULE, finding.rule)
+        self.assertRegex(finding.id, r"^HU-1#[0-9a-f]{12}$")
+        self.assertIn("1 unit(s)", finding.detail)
+        self.assertIn("lose me", finding.detail)
+        self.assertIn(hygiene.SNAPSHOT_NAME, finding.detail)
+        self.assertIn("board_archive/" + hygiene.card_archive_name("HU-1"), finding.detail)
+
+    def test_done_move_shortened_checklist_card_is_a_finding(self) -> None:
+        findings = hygiene.text_loss(snap(GATES_EARLIER), snap(GATES_DONE))
+        self.assertEqual(1, len(findings))
+        self.assertTrue(findings[0].id.startswith("SHOPIFY-1120-GATES#"))
+        self.assertIn("3 unit(s)", findings[0].detail)
+
+    def test_done_move_shortened_with_archived_text_is_clean(self) -> None:
+        name = hygiene.card_archive_name("SHOPIFY-1120-GATES")
+        archived = sorted(hygiene.text_units(GATES_EARLIER))
+        current = snap(GATES_DONE)
+        current["archive"][name] = archived
+        self.assertEqual([], hygiene.text_loss(snap(GATES_EARLIER), current))
+        partial = snap(GATES_DONE)
+        partial["archive"][name] = archived[:-1]
+        self.assertEqual(1, len(hygiene.text_loss(snap(GATES_EARLIER), partial)))
+
+    def test_trimmed_card_needs_its_full_text_archived(self) -> None:
+        earlier = snap(board(Ready="- [T-1] head\n  - one\n  - two"))
+        gone = snap(board(Ready="- [Z] other"))
+        name = hygiene.card_archive_name("T-1")
+        self.assertEqual(1, len(hygiene.text_loss(earlier, gone)))
+        lacking = snap(board(Ready="- [Z] other"))
+        lacking["archive"][name] = ["[T-1] head", "one"]
+        self.assertEqual(1, len(hygiene.text_loss(earlier, lacking)))
+        full = snap(board(Ready="- [Z] other"))
+        full["archive"][name] = ["[T-1] head", "one", "two"]
+        self.assertEqual([], hygiene.text_loss(earlier, full))
+
+    def test_removed_sub_bullet_is_a_finding(self) -> None:
+        earlier = snap(board(Ready="- [S-1] head\n  - sub a\n    - nested b"))
+        current = snap(board(Ready="- [S-1] head\n  - sub a"))
+        (finding,) = hygiene.text_loss(earlier, current)
+        self.assertIn("nested b", finding.detail)
+
+    def test_duplicate_ids_and_idless_lines(self) -> None:
+        text = board(Inbox="\n".join([
+            "- [D] first unique", "- [A] card above", "- **X-1** loose line", "- [D] second unique",
+        ]))
+        earlier = snap(text)
+        self.assertEqual([], hygiene.text_loss(earlier, snap(text)))
+        cut = text.replace("- [D] second unique", "- [D] second")
+        (dup,) = hygiene.text_loss(earlier, snap(cut))
+        self.assertTrue(dup.id.startswith("D#"))
+        reordered = board(Inbox="\n".join([
+            "- [A] card above", "- **X-1** loose line", "- [D] first unique", "- [D] second unique",
+        ]))
+        self.assertEqual([], hygiene.text_loss(earlier, snap(reordered)))
+        removed = text.replace("- **X-1** loose line\n", "")
+        (idless,) = hygiene.text_loss(earlier, snap(removed))
+        self.assertTrue(idless.id.startswith(hygiene.NO_ID_KEY + "#"))
+
+    def test_archive_truncated_overwritten_or_deleted_is_a_finding(self) -> None:
+        earlier = snap(A_md=["u1", "u2"])
+        prefix = "board_archive/A.md#"
+        for label, current in {
+            "truncated": snap(A_md=["u1"]),
+            "overwritten": snap(A_md=["zzz"]),
+            "deleted": snap(),
+        }.items():
+            with self.subTest(label):
+                (finding,) = hygiene.text_loss(earlier, current)
+                self.assertTrue(finding.id.startswith(prefix), finding.id)
+        back_on_card = snap(board(Ready="- [A] head\n  - u1\n  - u2"))
+        self.assertEqual([], hygiene.text_loss(earlier, back_on_card))
+        other_card = snap(board(Ready="- [B] head\n  - u1\n  - u2"))
+        self.assertEqual(1, len(hygiene.text_loss(earlier, other_card)))
+
+    def test_finding_id_changes_with_the_lost_text(self) -> None:
+        earlier = snap(board(Ready="- [A] head\n  - one\n  - two"))
+        lost_one = hygiene.text_loss(earlier, snap(board(Ready="- [A] head\n  - two")))
+        lost_two = hygiene.text_loss(earlier, snap(board(Ready="- [A] head\n  - one")))
+        again = hygiene.text_loss(earlier, snap(board(Ready="- [A] head\n  - two")))
+        self.assertNotEqual(lost_one[0].id, lost_two[0].id)
+        self.assertEqual(lost_one[0].id, again[0].id)
+
+    def test_detail_sample_is_cut_and_names_the_sanitised_file(self) -> None:
+        long_text = "x" * 200
+        earlier = snap(board(Ready=f"- [A/B] head\n  - {long_text}"))
+        (finding,) = hygiene.text_loss(earlier, snap(board(Ready="- [A/B] head")))
+        self.assertIn("x" * 80, finding.detail)
+        self.assertNotIn("x" * 81, finding.detail)
+        self.assertIn(hygiene.card_archive_name("A/B"), finding.detail)
+        self.assertNotIn("A/B.md", finding.detail)
+
+
+class AdvanceTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.state = Path(self._tmp.name)
+        self.long_board = board(Ready="- [A] head\n  - one\n  - two")
+
+    def seed(self, board_text: str) -> None:
+        digest, _ = hygiene.write_snapshot(self.state, hygiene.build_snapshot(self.state, board_text))
+        hygiene.state.append_event(self.state, {"ts": "t0", "board_snapshot_sha256": digest})
+
+    def events(self) -> list[dict]:
+        return hygiene.state.read_events(self.state)
+
+    def test_advance_writes_once_and_records_digest_inside_the_lock(self) -> None:
+        self.seed(self.long_board)
+        grown = self.long_board + "\n- [B] new card"
+        self.assertTrue(hygiene.advance_snapshot(self.state, grown))
+        path = self.state / hygiene.SNAPSHOT_NAME
+        raw = path.read_bytes()
+        events = self.events()
+        self.assertEqual(2, len(events))
+        last = events[-1]
+        self.assertEqual("board_snapshot", last["mode"])
+        self.assertIsNone(last["story"])
+        self.assertEqual("masflow", last["agent"])
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), last["board_snapshot_sha256"])
+        self.assertFalse(hygiene.advance_snapshot(self.state, grown))
+        self.assertEqual(raw, path.read_bytes())
+        self.assertEqual(2, len(self.events()))
+        self.assertTrue((self.state / ".lock").exists())
+
+    def test_advance_refuses_a_loss_that_is_not_accepted(self) -> None:
+        self.seed(self.long_board)
+        path = self.state / hygiene.SNAPSHOT_NAME
+        raw = path.read_bytes()
+        shortened = board(Ready="- [A] head\n  - one")
+        with self.assertRaisesRegex(hygiene.HygieneError, "changed during the run"):
+            hygiene.advance_snapshot(self.state, shortened)
+        self.assertEqual(raw, path.read_bytes())
+        self.assertEqual(1, len(self.events()))
+        (finding,) = hygiene.text_loss(
+            hygiene.load_snapshot(self.state), hygiene.build_snapshot(self.state, shortened)
+        )
+        with self.assertRaises(hygiene.HygieneError):
+            hygiene.advance_snapshot(self.state, shortened, frozenset({"other#000000000000"}))
+        self.assertTrue(hygiene.advance_snapshot(self.state, shortened, frozenset({finding.id})))
+        self.assertNotEqual(raw, path.read_bytes())
+
+    def test_advance_without_a_loadable_snapshot_raises_and_creates_none(self) -> None:
+        with self.assertRaises(hygiene.HygieneError):
+            hygiene.advance_snapshot(self.state, self.long_board)
+        self.assertFalse((self.state / hygiene.SNAPSHOT_NAME).exists())
+        self.assertEqual([], self.events())
+
+    def test_snapshot_state_first_verified_missing_altered(self) -> None:
+        self.assertEqual(("first", None), hygiene.snapshot_state(self.state))
+        self.seed(self.long_board)
+        self.assertEqual(("verified", "t0"), hygiene.snapshot_state(self.state))
+        path = self.state / hygiene.SNAPSHOT_NAME
+        raw = path.read_bytes()
+        path.unlink()
+        self.assertEqual(("missing", "t0"), hygiene.snapshot_state(self.state))
+        path.write_bytes(raw + b" ")
+        self.assertEqual("altered", hygiene.snapshot_state(self.state)[0])
+        path.write_bytes(raw)
+        self.assertEqual("verified", hygiene.snapshot_state(self.state)[0])
+        path.unlink()
+        path.write_bytes(raw)
+        other = Path(tempfile.mkdtemp(dir=self.state))
+        (other / hygiene.SNAPSHOT_NAME).write_bytes(raw)
+        self.assertEqual("altered", hygiene.snapshot_state(other)[0])
+
+
 def _readable(path: Path) -> bool:
     try:
         path.read_bytes()

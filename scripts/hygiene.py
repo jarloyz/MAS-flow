@@ -712,6 +712,94 @@ def load_snapshot(state_dir: Path) -> dict:
     return {"version": 1, "cards": data["cards"], "archive": data["archive"]}
 
 
+_SAMPLE_MAX = 80
+
+
+def _units_of(texts: list[str]) -> set[str]:
+    units: set[str] = set()
+    for text in texts:
+        units |= text_units(text)
+    return units
+
+
+def _loss_finding(lost: set[str], key: str, name: str) -> Finding:
+    ordered = sorted(lost)
+    digest = hashlib.sha256("\n".join(ordered).encode("utf-8", errors="surrogatepass")).hexdigest()[:12]
+    sample = ordered[0][:_SAMPLE_MAX]
+    detail = (
+        f"{len(ordered)} unit(s) lost, e.g. {sample!r}; the earlier text is in {SNAPSHOT_NAME}; "
+        f"restore it on the card or append it to {CARD_ARCHIVE_DIR}/{name}"
+    )
+    return Finding(TEXT_LOSS_RULE, f"{key}#{digest}", detail)
+
+
+def text_loss(earlier: dict, current: dict) -> list[Finding]:
+    """Text units the earlier snapshot had that the current one has neither on a card of the key nor in its archive file."""
+    found: list[Finding] = []
+    current_cards: dict[str, list[str]] = current["cards"]
+    current_archive: dict[str, list[str]] = current["archive"]
+    for key in sorted(earlier["cards"]):
+        name = card_archive_name(key)
+        lost = (
+            _units_of(earlier["cards"][key])
+            - _units_of(current_cards.get(key, []))
+            - set(current_archive.get(name, []))
+        )
+        if lost:
+            found.append(_loss_finding(lost, key, name))
+    on_cards: dict[str, set[str]] = {}
+    for key, texts in current_cards.items():
+        on_cards.setdefault(card_archive_name(key), set()).update(_units_of(texts))
+    for name in sorted(earlier["archive"]):
+        lost = set(earlier["archive"][name]) - set(current_archive.get(name, [])) - on_cards.get(name, set())
+        if lost:
+            found.append(_loss_finding(lost, f"{CARD_ARCHIVE_DIR}/{name}", name))
+    return sorted(found, key=lambda item: item.id)
+
+
+def advance_snapshot(state_dir: Path, board_text: str, accepted: frozenset[str] = frozenset()) -> bool:
+    """Move the snapshot to the current board and archive; a loss not in `accepted` refuses and writes nothing."""
+    with state.locked(state_dir):
+        current = build_snapshot(state_dir, board_text)
+        earlier = load_snapshot(state_dir)
+        refused = [item.id for item in text_loss(earlier, current) if item.id not in accepted]
+        if refused:
+            raise HygieneError("board or archive changed during the run: " + ", ".join(refused))
+        digest, changed = write_snapshot(state_dir, current)
+        if changed:
+            state.append_event(state_dir, {
+                "ts": state.now(), "story": None, "agent": "masflow", "mode": "board_snapshot",
+                "status": "success", "message": "board_snapshot: advanced", "board_snapshot_sha256": digest,
+            })
+        return changed
+
+
+def snapshot_state(state_dir: Path) -> tuple[str, str | None]:
+    """`first` | `verified` | `missing` | `altered`, with the ts of the last digest event."""
+    recorded_ts: str | None = None
+    has_event = False
+    readable = True
+    try:
+        for event in state.read_events(state_dir):
+            if isinstance(event, dict) and "board_snapshot_sha256" in event:
+                has_event = True
+                ts = event.get("ts")
+                recorded_ts = ts if isinstance(ts, str) else None
+    except (OSError, UnicodeDecodeError):
+        readable = False
+    exists = os.path.lexists(state_dir / SNAPSHOT_NAME)
+    if readable and not has_event and not exists:
+        return "first", None
+    try:
+        load_snapshot(state_dir)
+        return "verified", recorded_ts
+    except HygieneError:
+        pass
+    if readable and has_event and not exists:
+        return "missing", recorded_ts
+    return "altered", recorded_ts
+
+
 # --------------------------------------------------------------------------- collect
 
 def collect(
