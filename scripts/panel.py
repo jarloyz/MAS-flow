@@ -441,7 +441,7 @@ def build(state_dir: Path, config: dict, *, now: datetime | None = None) -> dict
     board: dict
     board_reason = "unreadable"
     try:
-        text, reason = _read_capped(state_dir / "board.md")
+        text, reason = read_text(state_dir / "board.md")
         if text is None:
             board_reason = reason or "unreadable"
             board = _unavailable(board_reason)

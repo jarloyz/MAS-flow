@@ -152,6 +152,21 @@ class TestPanelCommand(PanelCliCase):
         self.assertLess(time.perf_counter() - start, 1.0)
 
 
+class TestLongBoardLines(PanelCliCase):
+    def test_overlong_card_lines_keep_trailing_fields(self) -> None:
+        pad = "w" * 2500
+        board = (
+            f"# Board\n\n## Blocked\n- [B-1] {pad} · track: full · owner: me · next: go · review: 2999-01-01\n\n"
+            f"## Ready\n- [R-1] {pad} · track: full\n"
+        )
+        state_dir = self.state(board=board)
+        data = self.data(state_dir)
+        self.assertEqual(data["hygiene"]["new"], 0)
+        self.assertEqual(data["hygiene"]["status"], "green")
+        blocked = data["board"]["blocked"][0]
+        self.assertEqual((blocked["owner"], blocked["next"], blocked["review"]), ("me", "go", "2999-01-01"))
+
+
 class TestPanelRenderers(PanelCliCase):
     def hostile_data(self) -> dict:
         h = fx.hostile()
@@ -173,7 +188,17 @@ class TestPanelRenderers(PanelCliCase):
             if name != "json":
                 self.assertNotIn("<", out, name)
                 self.assertNotIn(">", out, name)
-        self.assertIn("…", panel.render_text(data) + panel.render_compact(data) + panel.render_line(data) + "…")
+        long_field = dict(data)
+        long_field["board"] = {**data["board"], "ready": [{"id": "R-1", "priority": None, "title": "y" * 500}]}
+        self.assertIn("…", panel.render_compact(long_field))
+        self.assertIn("—", panel.render_compact(long_field))
+
+    def test_render_text_on_raw_dict_does_not_crash(self) -> None:
+        raw = {"pipeline": {"available": False, "reason": "missing"}, "board": {"available": False, "reason": "missing"},
+               "hygiene": {"available": False, "reason": "x"}, "verify": {"available": False, "reason": "y"}, "plan": None}
+        text = panel.render_text(raw)
+        self.assertIn("Pipeline: unavailable (missing)", text)
+        self.assertNotIn("Next:", text)
 
     def long_data(self) -> dict:
         long = "x" * 150
@@ -206,16 +231,18 @@ class TestPanelRenderers(PanelCliCase):
         self.assertIn("NEXT-1", panel.render_compact(data))
 
     def test_line_form_is_exactly_one_line(self) -> None:
-        h = "a" + chr(0x0A) + chr(0x1B) + "[31mb"
-        plan = f"## Queue\n\n| Card | Prompt |\n|---|---|\n| Q{h} | `p` |\n"
-        handoff = fx.HANDOFF.replace("title: A title", "title: t")
-        data = self.data(self.state(plan=plan, handoff=handoff))
-        data["pipeline"]["title"] = h
+        h = "a" + chr(0x0A) + chr(0x1B) + "[31mb" + chr(0x07)
+        data = {
+            "pipeline": {"available": True, "story": "S" + h, "phase": "4" + h, "status": "ok" + h},
+            "plan": {"available": True, "queue": {"available": True, "next": {"card": "Q" + h, "prompt": "p"}}},
+        }
         out = panel.render_line(data)
         self.assertNotIn("\n", out)
         self.assertLessEqual(len(out), panel.LINE_MAX)
         self.assertTrue(out.startswith(panel.LINE_NOTICE))
-        self.assertNotIn(chr(0x1B), out)
+        for char in out:
+            self.assertNotEqual(unicodedata.category(char), "Cc")
+        self.assertNotIn("<", out)
 
     def test_output_flags_are_mutually_exclusive(self) -> None:
         self.state()
