@@ -30,7 +30,8 @@
       "duplicate_id": true,
       "parked_orphan": true,
       "unmerged_branch": true,
-      "uncommitted_slice": true
+      "uncommitted_slice": true,
+      "board_text_loss": true
     }
   },
   "parallel": {
@@ -91,6 +92,8 @@
         "Bash(*masflow* hygiene-override*)",
         "Edit(/{workspace}/.masflow/hygiene_baseline.json)",
         "Write(/{workspace}/.masflow/hygiene_baseline.json)",
+        "Edit(/{workspace}/.masflow/board_snapshot.json)",
+        "Write(/{workspace}/.masflow/board_snapshot.json)",
         "Bash(git push --force:*)",
         "Bash(git reset --hard:*)"
       ]

@@ -1066,10 +1066,19 @@ def current_story(ws: Workspace) -> str | None:
     return str(story) if story else None
 
 
-def hygiene_gate(ws: Workspace, story: str | None, leftovers: bool) -> tuple[hygiene.Report, list[hygiene.Finding]]:
+def read_board_text(ws: Workspace) -> str | None:
+    try:
+        return ws.state("board.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def hygiene_gate(
+    ws: Workspace, story: str | None, leftovers: bool, board_text: str | None = None
+) -> tuple[hygiene.Report, list[hygiene.Finding]]:
     """The closure gate: collected findings against the baseline, plus what `story` leaves behind when asked."""
     projects = hygiene_projects(ws)
-    found, causes = hygiene.collect(ws.state_dir, ws.config, projects, story)
+    found, causes = hygiene.collect(ws.state_dir, ws.config, projects, story, board_text=board_text)
     baseline = None
     try:
         baseline = hygiene.load_baseline(ws.state_dir)
@@ -1091,17 +1100,23 @@ def hygiene_gate(ws: Workspace, story: str | None, leftovers: bool) -> tuple[hyg
 
 
 def cmd_hygiene(ws: Workspace, args: argparse.Namespace) -> None:
-    report, _ = hygiene_gate(ws, current_story(ws), False)
+    text = read_board_text(ws)
+    report, _ = hygiene_gate(ws, current_story(ws), False, text)
     removed: dict[str, list[str]] = {}
+    advanced = False
     if report.green:
         try:
             removed = hygiene.ratchet(ws.state_dir, report)
-        except hygiene.HygieneError as exc:
+            if report.green and text is not None and hygiene_enabled(ws)[hygiene.TEXT_LOSS_RULE]:
+                accepted = frozenset(hygiene.load_baseline(ws.state_dir)["findings"][hygiene.TEXT_LOSS_RULE])
+                advanced = hygiene.advance_snapshot(ws.state_dir, text, accepted)
+        except (hygiene.HygieneError, OSError) as exc:
             report.errors.append(str(exc))
     status = "success" if report.green else "error" if report.errors else "needs_human"
     if args.json:
         summary = "hygiene green" if report.green else "hygiene red"
         emit(gitops.envelope(status, summary, {**report.to_dict(), "removed": removed,
+                                              "snapshot_advanced": advanced,
                                               "baseline": str(ws.state(hygiene.BASELINE_NAME))}, summary))
     print(report.render())
     print(f"hygiene: {'green' if report.green else 'red'}")
@@ -1112,7 +1127,10 @@ def cmd_hygiene_accept(ws: Workspace, args: argparse.Namespace) -> None:
     reason = args.reason.strip()
     if not reason:
         refuse("hygiene accept needs a non-blank --reason")
-    found, causes = hygiene.collect(ws.state_dir, ws.config, hygiene_projects(ws), None)
+    text = read_board_text(ws)
+    found, causes = hygiene.collect(
+        ws.state_dir, ws.config, hygiene_projects(ws), None, board_text=text, snapshot_required=False
+    )
     if causes:
         refuse("hygiene accept refused: the board cannot be evaluated", {"errors": causes})
     enabled = hygiene_enabled(ws)
@@ -1121,6 +1139,10 @@ def cmd_hygiene_accept(ws: Workspace, args: argparse.Namespace) -> None:
     if not terminal_attached():
         refuse("hygiene accept needs a terminal: only a person at a terminal can accept")
     print("\n".join(f"{rule}: {count}" for rule, count in counts.items()))
+    snapshot_state, snapshot_ts = hygiene.snapshot_state(ws.state_dir) if enabled[hygiene.TEXT_LOSS_RULE] else ("off", None)
+    if snapshot_state in ("missing", "altered"):
+        since = hygiene._escape(snapshot_ts) if snapshot_ts is not None else "unknown"
+        print(f"warning: board snapshot is {snapshot_state}: text lost since {since} cannot be checked")
     question = f"Type {total} to record these {total} findings as the accepted baseline:"
     if not human_confirms(str(total), question):
         refuse("hygiene accept refused: the typed count did not match")
@@ -1131,11 +1153,14 @@ def cmd_hygiene_accept(ws: Workspace, args: argparse.Namespace) -> None:
     names = [name for name, _, _ in hygiene_projects(ws) if isinstance(name, str)]
     try:
         accepted = hygiene.accept(ws.state_dir, found, [], enabled, names, reason,
-                                  extra={"reason": reason, "counts": counts, "tool_commit": tool_commit})
+                                  extra={"reason": reason, "counts": counts, "tool_commit": tool_commit,
+                                         "snapshot_state": snapshot_state},
+                                  board_text=text)
     except hygiene.HygieneError as exc:
         refuse(f"hygiene accept refused: {exc}")
     emit(gitops.envelope("success", f"hygiene baseline accepted ({total} findings)",
-                         {"counts": accepted, "tool_commit": tool_commit}, "hygiene baseline accepted"))
+                         {"counts": accepted, "tool_commit": tool_commit, "snapshot_state": snapshot_state},
+                         "hygiene baseline accepted"))
 
 
 def gate_blockers(report: hygiene.Report, leftovers: list[hygiene.Finding]) -> dict:
@@ -1295,7 +1320,8 @@ def cmd_init(root: Path, interactive: bool) -> None:
         try:
             hygiene.accept(ws.state_dir, {}, [], hygiene.enabled_rules(config),
                            [p["name"] for p in config.get("projects", []) if isinstance(p.get("name"), str)],
-                           "init: new workspace", mode="hygiene_init", agent="masflow")
+                           "init: new workspace", mode="hygiene_init", agent="masflow",
+                           board_text=ws.state("board.md").read_text(encoding="utf-8"))
             print(f"masflow: created {ws.state(hygiene.BASELINE_NAME).relative_to(root)} (empty)")
         except hygiene.HygieneError as exc:
             print(f"masflow: hygiene baseline not seeded: {exc}")

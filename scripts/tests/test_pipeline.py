@@ -840,8 +840,8 @@ esac
             self.assertIn("checks --no-log", (masflow.CORE_DIR / name).read_text(encoding="utf-8"), name)
 
 
-class HygieneCliTest(CliCase):
-    """The closure gate through the CLI: `hygiene`, the Human-only commands and the gated archive."""
+class HygieneCliMixin:
+    """Helpers shared by the hygiene CLI test classes; mixed in before `CliCase`."""
 
     CARD = "- [HU-9] A card without a track"
 
@@ -880,6 +880,10 @@ class HygieneCliTest(CliCase):
     def archived(self) -> bool:
         return (self.state_dir / "archive" / "HU-1").exists()
 
+
+class HygieneCliTest(HygieneCliMixin, CliCase):
+    """The closure gate through the CLI: `hygiene`, the Human-only commands and the gated archive."""
+
     # AC7
     def test_hygiene_shows_every_rule_and_json_matches(self):
         code, text = self.run_cli("hygiene")
@@ -910,6 +914,9 @@ class HygieneCliTest(CliCase):
 
     # AC9
     def test_green_run_shrinks_baseline_and_records_digest(self):
+        archive = hygiene.card_archive_path(self.state_dir, "HU-9")
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        archive.write_text(self.CARD + "\n", encoding="utf-8")
         self.set_board(self.CARD)
         with self.typed("1\n"):
             self.assertEqual(self.run_cli("hygiene-accept", "--reason", "known")[0], 0)
@@ -920,7 +927,7 @@ class HygieneCliTest(CliCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(json.loads(output)["data"]["removed"], {"no_track": ["HU-9"]})
         self.assertEqual(json.loads(self.baseline.read_text(encoding="utf-8"))["findings"]["no_track"], [])
-        last = self.events()[-1]
+        last = [e for e in self.events() if "baseline_sha256" in e][-1]
         self.assertEqual(last["mode"], "hygiene_ratchet")
         self.assertEqual(last["baseline_sha256"], hashlib.sha256(self.baseline.read_bytes()).hexdigest())
 
@@ -1008,7 +1015,8 @@ class HygieneCliTest(CliCase):
         for rule in ("Bash({masflow} hygiene)", "Bash({masflow} hygiene --json)"):
             self.assertIn(rule, permissions["allow"])
         for rule in ("Bash(*masflow* hygiene-accept*)", "Bash(*masflow* hygiene-override*)",
-                     "Edit(/{workspace}/.masflow/hygiene_baseline.json)", "Write(/{workspace}/.masflow/hygiene_baseline.json)"):
+                     "Edit(/{workspace}/.masflow/hygiene_baseline.json)", "Write(/{workspace}/.masflow/hygiene_baseline.json)",
+                     "Edit(/{workspace}/.masflow/board_snapshot.json)", "Write(/{workspace}/.masflow/board_snapshot.json)"):
             self.assertIn(rule, permissions["deny"])
 
     def test_rule_switched_off_after_accept_is_red_everywhere(self):
@@ -1165,6 +1173,385 @@ class HygieneCliTest(CliCase):
 
     def test_hygiene_columns_match_board_columns(self):
         self.assertEqual(set(hygiene.KNOWN_COLUMNS), set(masflow.BOARD_COLUMNS))
+
+
+class BoardTextLossCliTest(HygieneCliMixin, CliCase):
+    """The `board_text_loss` rule through the CLI: snapshot advance, refusal, accept, init and the rule-set drift."""
+
+    KEPT = "- [HU-9] Kept text · track: full\n  - detail line that must survive"
+    DONE = "- [HU-5] Done alpha · beta\n  - gamma line"
+
+    def setUp(self):
+        super().setUp()
+        self.snap = self.state_dir / hygiene.SNAPSHOT_NAME
+
+    def set_done(self, *cards: str) -> None:
+        board = (masflow.TEMPLATES_DIR / "board.md").read_text(encoding="utf-8")
+        (self.state_dir / "board.md").write_text(board.replace("## Done\n", "## Done\n" + "\n".join(cards) + "\n"), encoding="utf-8")
+
+    def hygiene_json(self) -> tuple[int, dict]:
+        code, output = self.run_cli("hygiene", "--json")
+        return code, json.loads(output)
+
+    def kept_then_lost(self) -> bytes:
+        """A card the snapshot has seen, then removed from the board; returns the snapshot bytes."""
+        self.set_board(self.KEPT)
+        code, envelope = self.hygiene_json()
+        self.assertEqual((code, envelope["data"]["snapshot_advanced"]), (0, True))
+        self.set_board()
+        return self.snap.read_bytes()
+
+    def archive_card(self, key: str, text: str) -> Path:
+        path = hygiene.card_archive_path(self.state_dir, key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "\n", encoding="utf-8")
+        return path
+
+    def rewrite_baseline(self, change) -> None:
+        data = json.loads(self.baseline.read_text(encoding="utf-8"))
+        change(data)
+        raw = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        self.baseline.write_bytes(raw)
+        state.append_event(self.state_dir, {"baseline_sha256": hashlib.sha256(raw).hexdigest()})
+
+    # AC1
+    def test_unchanged_board_is_green_and_second_run_writes_nothing(self):
+        code, envelope = self.hygiene_json()
+        self.assertEqual((code, envelope["data"]["snapshot_advanced"]), (0, False))
+        before = (self.snap.read_bytes(), self.baseline.read_bytes(), len(self.events()))
+        code, envelope = self.hygiene_json()
+        self.assertEqual((code, envelope["data"]["snapshot_advanced"]), (0, False))
+        self.assertEqual((self.snap.read_bytes(), self.baseline.read_bytes(), len(self.events())), before)
+
+    # AC2
+    def test_added_text_advances_snapshot_then_its_removal_is_red(self):
+        self.set_board(self.KEPT)
+        code, envelope = self.hygiene_json()
+        self.assertEqual((code, envelope["data"]["snapshot_advanced"]), (0, True))
+        self.assertIn("detail line that must survive", self.snap.read_text(encoding="utf-8"))
+        self.set_board()
+        code, envelope = self.hygiene_json()
+        self.assertEqual(code, 3)
+        new = envelope["data"]["rows"]["board_text_loss"]["new"]
+        self.assertEqual(len(new), 1)
+        self.assertTrue(new[0].startswith("HU-9#"))
+
+    # AC3
+    def test_removed_text_is_red_exit_3_and_keeps_snapshot(self):
+        kept = self.kept_then_lost()
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 3, output)
+        self.assertRegex(output, r"(?m)^  new HU-9#")
+        self.assertIn("board_snapshot.json", output)
+        self.assertIn("board_archive/", output)
+        code, envelope = self.hygiene_json()
+        self.assertEqual((code, envelope["data"]["snapshot_advanced"]), (3, False))
+        self.assertEqual(self.snap.read_bytes(), kept)
+
+    # AC7
+    def test_trimmed_done_card_red_until_fully_archived(self):
+        self.set_done(self.DONE)
+        self.assertEqual(self.hygiene_json()[1]["data"]["snapshot_advanced"], True)
+        self.set_done("- [HU-5] Done alpha")
+        self.assertEqual(self.run_cli("hygiene")[0], 3)
+        self.archive_card("HU-5", "beta")
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 3, output)
+        self.assertIn("HU-5#", output)
+        self.archive_card("HU-5", "beta\n  - gamma line")
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 0, output)
+
+    # AC10
+    def test_restore_or_archive_clears_finding_and_advances(self):
+        self.kept_then_lost()
+        self.assertEqual(self.run_cli("hygiene")[0], 3)
+        self.set_board(self.KEPT)
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+        self.set_board()
+        self.assertEqual(self.run_cli("hygiene")[0], 3)
+        self.archive_card("HU-9", self.KEPT)
+        code, envelope = self.hygiene_json()
+        self.assertEqual((code, envelope["data"]["snapshot_advanced"]), (0, True))
+        self.assertIn("HU-9.md", json.loads(self.snap.read_text(encoding="utf-8"))["archive"])
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+
+    # AC11
+    def test_accept_takes_the_loss_and_reseeds_the_snapshot(self):
+        self.kept_then_lost()
+        self.assertEqual(self.run_cli("hygiene")[0], 3)
+        with self.typed("1\n"):
+            code, output = self.run_cli("hygiene-accept", "--reason", "dropped on purpose")
+        self.assertEqual(code, 0, output)
+        accepted = [e for e in self.events() if e.get("mode") == "hygiene_accept"]
+        self.assertEqual(len(accepted), 1)
+        self.assertEqual(accepted[0]["baseline_sha256"], hashlib.sha256(self.baseline.read_bytes()).hexdigest())
+        self.assertEqual(accepted[0]["board_snapshot_sha256"], hashlib.sha256(self.snap.read_bytes()).hexdigest())
+        self.assertNotIn("HU-9", json.loads(self.snap.read_text(encoding="utf-8"))["cards"])
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+        # a loss id already in the baseline is accepted: the snapshot advances past it on a green run
+        self.kept_then_lost()
+        lost = hygiene.text_loss(hygiene.load_snapshot(self.state_dir), hygiene.build_snapshot(
+            self.state_dir, (self.state_dir / "board.md").read_text(encoding="utf-8")))
+        self.rewrite_baseline(lambda data: data["findings"]["board_text_loss"].extend(item.id for item in lost))
+        code, envelope = self.hygiene_json()
+        self.assertEqual((code, envelope["data"]["snapshot_advanced"]), (0, True))
+
+    # AC12
+    def test_missing_or_altered_snapshot_is_error_and_not_recreated(self):
+        self.start_story()
+        altered = json.loads(self.snap.read_text(encoding="utf-8"))
+        altered["cards"]["SNEAKED"] = ["x"]
+        self.snap.write_text(json.dumps(altered), encoding="utf-8")
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 1, output)
+        self.assertIn("board_text_loss:", output)
+        with self.typed("0\n"):
+            self.assertEqual(self.run_cli("hygiene-accept", "--reason", "re-seed")[0], 0)
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+        self.snap.unlink()
+        self.assertEqual(self.run_cli("hygiene")[0], 1)
+        self.assertFalse(self.snap.exists())
+        code, output = self.run_cli("archive-story")
+        self.assertEqual(code, 1, output)
+        self.assertFalse(self.snap.exists())
+        self.assertFalse(self.archived())
+        with self.typed("0\n"):
+            self.assertEqual(self.run_cli("hygiene-accept", "--reason", "re-seed")[0], 0)
+        self.assertTrue(self.snap.exists())
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+
+    # AC12
+    def test_init_seeds_snapshot_only_for_a_new_workspace(self):
+        events = [e for e in self.events() if e.get("mode") == "hygiene_init"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["baseline_sha256"], hashlib.sha256(self.baseline.read_bytes()).hexdigest())
+        self.assertEqual(events[0]["board_snapshot_sha256"], hashlib.sha256(self.snap.read_bytes()).hexdigest())
+        self.assertEqual(hygiene.load_snapshot(self.state_dir)["cards"], {})
+        second = tempfile.TemporaryDirectory()
+        self.addCleanup(second.cleanup)
+        other = make_repo(Path(second.name), with_origin=False)
+        (other / ".masflow").mkdir()
+        (other / ".masflow" / "board.md").write_text("## Inbox\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            masflow.cmd_init(other, interactive=False)
+        self.assertFalse((other / ".masflow" / hygiene.SNAPSHOT_NAME).exists())
+        self.assertFalse(any("board_snapshot_sha256" in e for e in state.read_events(other / ".masflow")))
+
+    # AC13
+    def test_archive_story_refuses_on_text_loss(self):
+        self.start_story()
+        self.kept_then_lost()
+        code, output = self.run_cli("archive-story")
+        envelope = json.loads(output)
+        self.assertEqual((code, envelope["status"]), (3, "needs_human"))
+        self.assertIn("board_text_loss", envelope["data"]["new"])
+        self.assertFalse(self.archived())
+
+    # RC2
+    def test_baseline_without_the_rule_is_drift_even_when_switched_off(self):
+        self.start_story()
+        self.rewrite_baseline(lambda data: data["rules"].pop(hygiene.TEXT_LOSS_RULE))
+        self.set_config(lambda config: config["gates"]["hygiene"].update(board_text_loss=False))
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 3, output)
+        self.assertIn("rule set changed", output)
+        code, output = self.run_cli("archive-story")
+        self.assertEqual(code, 3, output)
+        self.assertTrue(any("rule set changed" in line for line in json.loads(output)["data"]["drift"]))
+        self.assertFalse(self.archived())
+
+    def test_rule_off_neither_reads_nor_writes_the_snapshot(self):
+        self.rewrite_baseline(lambda data: data["rules"].update({hygiene.TEXT_LOSS_RULE: False}))
+        self.set_config(lambda config: config["gates"]["hygiene"].update(board_text_loss=False))
+        before = self.snap.read_bytes()
+        self.set_board(self.KEPT)
+        code, envelope = self.hygiene_json()
+        self.assertEqual((code, envelope["data"]["snapshot_advanced"]), (0, False))
+        self.assertEqual(self.snap.read_bytes(), before)
+        self.snap.unlink()
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+        with self.typed("0\n"):
+            self.assertEqual(self.run_cli("hygiene-accept", "--reason", "rule off")[0], 0)
+        self.assertFalse(self.snap.exists())
+
+
+class BoardTextAcceptCliTest(HygieneCliMixin, CliCase):
+    """`hygiene-accept` and the done-move / archive fixtures through the CLI."""
+
+    GATES = ("- [SHOPIFY-1120-GATES] Gates before 1120 · cap: CAP-SHOPIFY-01 · track: full\n"
+             "  - [ ] G1 run the sandbox scan\n"
+             "  - [x] G2 billing dry-run · decision: keep plan B")
+    BLOCKED = GATES.replace("track: full", "track: full · owner: ana · next: unblock · review: 2026-12-01")
+    SHORT = "- [SHOPIFY-1120-GATES] Gates before 1120 · track: full · DONE 2026-11-29"
+    KEPT = "- [HU-9] Kept text · track: full\n  - detail line that must survive"
+
+    def setUp(self):
+        super().setUp()
+        self.snap = self.state_dir / hygiene.SNAPSHOT_NAME
+
+    def place(self, **sections: str) -> None:
+        board = (masflow.TEMPLATES_DIR / "board.md").read_text(encoding="utf-8")
+        for name, text in sections.items():
+            board = board.replace(f"## {name}\n", f"## {name}\n{text}\n", 1)
+        (self.state_dir / "board.md").write_text(board, encoding="utf-8")
+
+    def archive_card(self, key: str, text: str) -> Path:
+        path = hygiene.card_archive_path(self.state_dir, key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "\n", encoding="utf-8")
+        return path
+
+    def accept(self, count: str, reason: str = "because") -> tuple[int, str]:
+        with self.typed(count + "\n"):
+            return self.run_cli("hygiene-accept", "--reason", reason)
+
+    def last_accept(self) -> dict:
+        return [e for e in self.events() if e.get("mode") == "hygiene_accept"][-1]
+
+    def state_bytes(self) -> tuple[bytes | None, bytes, int]:
+        return (self.snap.read_bytes() if self.snap.exists() else None, self.baseline.read_bytes(),
+                sum("board_snapshot_sha256" in e for e in self.events()))
+
+    # RC3. Mutation: print the warning after the question, or skip the event field.
+    def test_accept_warns_on_missing_or_altered_snapshot_and_records_state(self):
+        self.snap.unlink()
+        code, output = self.accept("0")
+        self.assertEqual(code, 0, output)
+        lines = output.splitlines()
+        warning = next(i for i, line in enumerate(lines) if line.startswith("warning: board snapshot is missing: text lost since "))
+        self.assertLess(warning, next(i for i, line in enumerate(lines) if line.startswith("Type ")))
+        self.assertNotIn("unknown", lines[warning])
+        self.assertEqual(self.last_accept()["snapshot_state"], "missing")
+        self.assertEqual(json.loads(lines[-1] if lines[-1].startswith("{") else output[output.index("{"):])["data"]["snapshot_state"], "missing")
+        altered = json.loads(self.snap.read_text(encoding="utf-8"))
+        altered["cards"]["SNEAKED"] = ["x"]
+        self.snap.write_text(json.dumps(altered), encoding="utf-8")
+        code, output = self.accept("0")
+        self.assertEqual(code, 0, output)
+        self.assertRegex(output, r"(?m)^warning: board snapshot is altered: text lost since \S+ cannot be checked$")
+        self.assertLess(output.index("warning:"), output.index("Type "))
+        self.assertEqual(self.last_accept()["snapshot_state"], "altered")
+        self.snap.unlink()
+        before = self.state_bytes()
+        code, output = self.accept("7")
+        self.assertEqual(code, 1, output)
+        self.assertIn("warning: board snapshot is missing", output)
+        self.assertEqual(self.state_bytes(), before)
+
+    # RC3. Mutation: record the state after the snapshot is rewritten, or warn for first/verified/off.
+    def test_accept_records_first_and_verified_states(self):
+        self.snap.unlink()
+        kept = [e for e in self.events() if "board_snapshot_sha256" not in e]
+        (self.state_dir / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in kept), encoding="utf-8")
+        state.append_event(self.state_dir, {"baseline_sha256": hashlib.sha256(self.baseline.read_bytes()).hexdigest()})
+        code, output = self.accept("0")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("warning:", output)
+        self.assertEqual(self.last_accept()["snapshot_state"], "first")
+        self.assertTrue(self.snap.exists())
+        code, output = self.accept("0")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("warning:", output)
+        self.assertEqual(self.last_accept()["snapshot_state"], "verified")
+        data = json.loads(self.baseline.read_text(encoding="utf-8"))
+        data["rules"][hygiene.TEXT_LOSS_RULE] = False
+        raw = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        self.baseline.write_bytes(raw)
+        state.append_event(self.state_dir, {"baseline_sha256": hashlib.sha256(raw).hexdigest()})
+        self.set_config(lambda config: config["gates"]["hygiene"].update(board_text_loss=False))
+        self.snap.unlink()
+        code, output = self.accept("0")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("warning:", output)
+        self.assertEqual(self.last_accept()["snapshot_state"], "off")
+
+    # AC11. Mutation: let a no-terminal or wrong-count accept, or a red run, rewrite the snapshot.
+    def test_no_terminal_accept_and_red_runs_never_write_the_snapshot(self):
+        self.start_story()
+        self.place(Ready=self.KEPT)
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+        self.place()
+        before = self.state_bytes()
+        with mock.patch.object(masflow, "terminal_attached", return_value=False):
+            self.assertNotEqual(self.run_cli("hygiene-accept", "--reason", "x")[0], 0)
+        self.assertEqual(self.state_bytes(), before)
+        self.assertEqual(self.accept("5")[0], 1)
+        self.assertEqual(self.state_bytes(), before)
+        self.assertEqual(self.run_cli("hygiene")[0], 3)
+        self.assertEqual(self.run_cli("hygiene", "--json")[0], 3)
+        self.assertEqual(self.run_cli("archive-story")[0], 3)
+        self.assertEqual(self.state_bytes(), before)
+        self.assertFalse(self.archived())
+
+    def green_fixture(self) -> bytes:
+        """The fixture card seen by the snapshot, moved with its full text, then shortened into Done."""
+        self.place(Ready=self.GATES)
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+        self.place(Blocked=self.BLOCKED)
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 0, output)
+        self.place(Done=self.SHORT)
+        return self.snap.read_bytes()
+
+    # AC4, AC5, AC6. Mutation: ignore the archive, or compare only the first line.
+    def test_done_move_fixture_red_then_green_with_archive_and_full_move_stays_green(self):
+        kept = self.green_fixture()
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 3, output)
+        self.assertIn("SHOPIFY-1120-GATES#", output)
+        self.assertEqual(self.snap.read_bytes(), kept)
+        self.archive_card("SHOPIFY-1120-GATES", self.GATES)
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 0, output)
+        self.assertNotEqual(self.snap.read_bytes(), kept)
+        self.assertIn("SHOPIFY-1120-GATES.md", json.loads(self.snap.read_text(encoding="utf-8"))["archive"])
+
+    # AC17. Mutation: trust the archive file name instead of its content.
+    def test_archive_truncated_overwritten_or_deleted_is_red_and_keeps_snapshot(self):
+        self.green_fixture()
+        path = self.archive_card("SHOPIFY-1120-GATES", self.GATES)
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+        kept = self.snap.read_bytes()
+        name = "board_archive/" + hygiene.card_archive_name("SHOPIFY-1120-GATES")
+        for damage in (lambda: path.write_text("- [SHOPIFY-1120-GATES] Gates before 1120\n", encoding="utf-8"),
+                       lambda: path.write_text("unrelated text\n", encoding="utf-8"),
+                       path.unlink):
+            damage()
+            code, output = self.run_cli("hygiene")
+            self.assertEqual(code, 3, output)
+            self.assertIn("\n  new " + name + "#", output)
+            self.assertEqual(self.snap.read_bytes(), kept)
+        self.archive_card("SHOPIFY-1120-GATES", self.GATES)
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+
+    # AC14, RC4. Mutation: print ids or samples unescaped, or put the raw key in the archive path.
+    def test_json_lists_rule_and_escaped_card_id_and_sample(self):
+        esc_card = "- [E\x1bX] Escaping \x1b[31mred · track: full\n  - lost detail"
+        slash_card = "- [A/B] Slash card · track: full\n  - slash detail"
+        self.place(Ready=esc_card + "\n" + slash_card)
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+        self.place()
+        code, output = self.run_cli("hygiene", "--json")
+        self.assertEqual(code, 3, output)
+        new = json.loads(output)["data"]["rows"]["board_text_loss"]["new"]
+        self.assertTrue(any(i.startswith("E\x1bX#") for i in new), new)
+        self.assertTrue(any(i.startswith("A/B#") for i in new), new)
+        code, text = self.run_cli("hygiene")
+        self.assertEqual(code, 3, text)
+        self.assertNotIn("\x1b", text)
+        self.assertIn("E\\x1bX#", text)
+        self.assertIn("\\x1b[31mred", text)
+        self.assertFalse(any(line.startswith("hygiene: green") for line in text.splitlines()))
+        self.assertEqual(text.splitlines()[-1], "hygiene: red")
+        self.assertIn("board_archive/" + hygiene.card_archive_name("A/B"), text)
+        self.assertNotIn("board_archive/A/B", text)
+        bad = self.state_dir / hygiene.CARD_ARCHIVE_DIR / "x\x1by.md"
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text("odd\n", encoding="utf-8")
+        code, text = self.run_cli("hygiene")
+        self.assertEqual(code, 3, text)
+        self.assertNotIn("\x1b", text)
 
 
 if __name__ == "__main__":

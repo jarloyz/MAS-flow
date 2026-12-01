@@ -7,6 +7,7 @@
 > Every open card sets `track:` (a tentative `full?` is accepted, a bare `?` is not). A follow-up card (`from <story>` / `after <story>`) also sets `cap:`.
 > Blocked cards carry `· owner: <who> · next: <action> · review: <YYYY-MM-DD>` (a past date is not an error).
 > Start a card with `/masflow <ID or title>`.
+> Card text is never dropped: add notes as a new `·` segment or sub-bullet, never inside existing text; before you shorten a card, move it to Done shortened or trim it from Done, append its full text to `board_archive/<card id>.md` (`masflow.py hygiene` rule `board_text_loss` goes red otherwise).
 
 ## In Progress
 
@@ -17,4 +18,4 @@
 ## Inbox
 
 ## Done
-_Most recent first; keep the last 20 (full record in history.md)._
+_Most recent first; keep the last 20: archive a card's full text in board_archive/<card id>.md before trimming it (full record in history.md)._

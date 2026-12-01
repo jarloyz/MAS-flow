@@ -20,7 +20,7 @@ import state
 
 RULES = (
     "no_track", "closure_marker", "blocked_incomplete", "duplicate_id",
-    "parked_orphan", "unmerged_branch", "uncommitted_slice",
+    "parked_orphan", "unmerged_branch", "uncommitted_slice", "board_text_loss",
 )
 KNOWN_COLUMNS = ("In Progress", "Blocked", "Ready", "Inbox", "Done")
 
@@ -544,10 +544,272 @@ def load_baseline(state_dir: Path) -> dict:
     return parsed
 
 
+# --------------------------------------------------------------------------- board text loss
+
+TEXT_LOSS_RULE = "board_text_loss"
+SNAPSHOT_NAME = "board_snapshot.json"
+CARD_ARCHIVE_DIR = "board_archive"
+META_FIELDS = ("track", "cap", "owner", "next", "review")
+NO_ID_KEY = "(no id)"
+_SNAPSHOT_KEYS = {"version", "cards", "archive"}
+_LIST_MARKER = re.compile(r"^[-*+]\s+")
+_STRUCK_HEAD = re.compile(r"^~~(\[[^\]]*\])~~")
+_CHECKBOX = re.compile(r"^\[[ xX]\](?:\s+|$)")
+_BOLD_NAME = re.compile(r"^\*\*([^*\n]*):\*\*")
+_UNSAFE_NAME_CHARS = re.compile(r"[^\w.+-]+", re.ASCII)
+_ARCHIVE_NAME_MAX = 100
+
+
+def card_key(raw_id: str) -> str:
+    return " ".join(raw_id.split())
+
+
+def card_archive_name(key: str) -> str:
+    """File name for a card key: the key itself when it is already plain, else a sanitised prefix plus a digest."""
+    safe = _UNSAFE_NAME_CHARS.sub("-", key).strip("-.")
+    if safe == key and 1 <= len(safe) <= _ARCHIVE_NAME_MAX:
+        return safe + ".md"
+    digest = hashlib.sha256(key.encode("utf-8", errors="surrogatepass")).hexdigest()[:8]
+    return (safe[:_ARCHIVE_NAME_MAX] or "card") + "-" + digest + ".md"
+
+
+def card_archive_path(state_dir: Path, key: str) -> Path:
+    return state_dir / CARD_ARCHIVE_DIR / card_archive_name(key)
+
+
+def _is_meta_segment(segment: str) -> bool:
+    field_match = _FIELD.match(segment)
+    if field_match and field_match.group(1) in META_FIELDS:
+        return True
+    bold = _BOLD_NAME.match(segment)
+    return bool(bold) and bold.group(1).strip().lower() in META_FIELDS
+
+
+def text_units(text: str) -> frozenset[str]:
+    """Whitespace-normalised pieces of text a card carries, minus markers and metadata fields."""
+    units: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        line = _LIST_MARKER.sub("", line, count=1)
+        struck = _STRUCK_HEAD.match(line)
+        if struck:
+            line = struck.group(1) + line[struck.end():]
+        line = _CHECKBOX.sub("", line, count=1)
+        for segment in line.split("·"):
+            segment = " ".join(segment.split())
+            if segment and not _is_meta_segment(segment):
+                units.add(segment)
+    return frozenset(units)
+
+
+def board_texts(board_text: str) -> dict[str, list[str]]:
+    """Card key -> raw texts in board order; un-indented lines inside a card belong to `NO_ID_KEY`."""
+    texts: dict[str, list[str]] = {}
+    for card in parse_board(board_text):
+        lines = card.text.split("\n")
+        groups: list[tuple[str, list[str]]] = [(card_key(card.raw_id), [lines[0]])]
+        for line in lines[1:]:
+            if line[:1].isspace():
+                groups[-1][1].append(line)
+            else:
+                groups.append((NO_ID_KEY, [line]))
+        for key, group in groups:
+            texts.setdefault(key, []).append("\n".join(group))
+    return texts
+
+
+def archive_units(state_dir: Path) -> dict[str, list[str]]:
+    directory = state_dir / CARD_ARCHIVE_DIR
+    if directory.is_symlink():
+        raise HygieneError(f"card archive {directory} is a symlink")
+    if not directory.exists():
+        return {}
+    units: dict[str, list[str]] = {}
+    try:
+        entries = sorted(directory.iterdir())
+    except OSError as exc:
+        raise HygieneError(f"cannot read card archive {directory}: {exc}") from exc
+    for path in entries:
+        if path.suffix != ".md":
+            continue
+        if path.is_symlink():
+            raise HygieneError(f"card archive file {path} is a symlink")
+        if not path.is_file():
+            continue
+        try:
+            content = path.read_bytes().decode("utf-8")
+        except OSError as exc:
+            raise HygieneError(f"cannot read card archive file {path}: {exc}") from exc
+        except UnicodeDecodeError as exc:
+            raise HygieneError(f"card archive file {path} is not valid UTF-8: {exc}") from exc
+        units[path.name] = sorted(text_units(content))
+    return units
+
+
+def build_snapshot(state_dir: Path, board_text: str) -> dict:
+    return {"version": 1, "cards": board_texts(board_text), "archive": archive_units(state_dir)}
+
+
+def write_snapshot(state_dir: Path, data: dict) -> tuple[str, bool]:
+    """Atomic write of the snapshot when its bytes change; the caller records the digest event and holds any lock."""
+    text = json.dumps(data, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    raw = text.encode("utf-8")
+    path = state_dir / SNAPSHOT_NAME
+    try:
+        unchanged = path.read_bytes() == raw
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        state.write_atomic(path, text)
+    return hashlib.sha256(raw).hexdigest(), not unchanged
+
+
+def _snapshot_malformed(why: str) -> HygieneError:
+    return HygieneError(f"snapshot {SNAPSHOT_NAME} is malformed: {why}")
+
+
+def _string_lists(value: object) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(key, str) and isinstance(items, list) and all(isinstance(item, str) for item in items)
+        for key, items in value.items()
+    )
+
+
+def load_snapshot(state_dir: Path) -> dict:
+    """Read the snapshot; every defect (missing, unreadable, malformed, altered) is a HygieneError cause."""
+    path = state_dir / SNAPSHOT_NAME
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise HygieneError(f"cannot read snapshot {path}: {exc}") from exc
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise HygieneError(f"snapshot {path} is not valid UTF-8: {exc}") from exc
+    except ValueError as exc:
+        raise HygieneError(f"snapshot {path} is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict) or set(data) != _SNAPSHOT_KEYS:
+        raise _snapshot_malformed("expected an object with exactly " + ", ".join(sorted(_SNAPSHOT_KEYS)))
+    if type(data["version"]) is not int or data["version"] != 1:
+        raise _snapshot_malformed("unsupported version")
+    if not _string_lists(data["cards"]) or not _string_lists(data["archive"]):
+        raise _snapshot_malformed("cards and archive must map strings to lists of strings")
+    try:
+        events = state.read_events(state_dir)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise HygieneError(f"cannot read events to verify the snapshot digest: {exc}") from exc
+    recorded = None
+    for event in events:
+        if isinstance(event, dict) and "board_snapshot_sha256" in event:
+            recorded = event["board_snapshot_sha256"]
+    if recorded is None:
+        raise HygieneError("snapshot has no digest record in events.jsonl: it must be written again")
+    if recorded != hashlib.sha256(raw).hexdigest():
+        raise HygieneError("snapshot sha256 does not match the last recorded digest: edited by hand?")
+    return {"version": 1, "cards": data["cards"], "archive": data["archive"]}
+
+
+_SAMPLE_MAX = 80
+
+
+def _units_of(texts: list[str]) -> set[str]:
+    units: set[str] = set()
+    for text in texts:
+        units |= text_units(text)
+    return units
+
+
+def _loss_finding(lost: set[str], key: str, name: str) -> Finding:
+    ordered = sorted(lost)
+    digest = hashlib.sha256("\n".join(ordered).encode("utf-8", errors="surrogatepass")).hexdigest()[:12]
+    sample = ordered[0][:_SAMPLE_MAX]
+    detail = (
+        f"{len(ordered)} unit(s) lost, e.g. {sample!r}; the earlier text is in {SNAPSHOT_NAME}; "
+        f"restore it on the card or append it to {CARD_ARCHIVE_DIR}/{name}"
+    )
+    return Finding(TEXT_LOSS_RULE, f"{key}#{digest}", detail)
+
+
+def text_loss(earlier: dict, current: dict) -> list[Finding]:
+    """Text units the earlier snapshot had that the current one has neither on a card of the key nor in its archive file."""
+    found: list[Finding] = []
+    current_cards: dict[str, list[str]] = current["cards"]
+    current_archive: dict[str, list[str]] = current["archive"]
+    for key in sorted(earlier["cards"]):
+        name = card_archive_name(key)
+        lost = (
+            _units_of(earlier["cards"][key])
+            - _units_of(current_cards.get(key, []))
+            - set(current_archive.get(name, []))
+        )
+        if lost:
+            found.append(_loss_finding(lost, key, name))
+    on_cards: dict[str, set[str]] = {}
+    for key, texts in current_cards.items():
+        on_cards.setdefault(card_archive_name(key), set()).update(_units_of(texts))
+    for name in sorted(earlier["archive"]):
+        lost = set(earlier["archive"][name]) - set(current_archive.get(name, [])) - on_cards.get(name, set())
+        if lost:
+            found.append(_loss_finding(lost, f"{CARD_ARCHIVE_DIR}/{name}", name))
+    return sorted(found, key=lambda item: item.id)
+
+
+def advance_snapshot(state_dir: Path, board_text: str, accepted: frozenset[str] = frozenset()) -> bool:
+    """Move the snapshot to the current board and archive; a loss not in `accepted` refuses and writes nothing."""
+    with state.locked(state_dir):
+        current = build_snapshot(state_dir, board_text)
+        earlier = load_snapshot(state_dir)
+        refused = [item.id for item in text_loss(earlier, current) if item.id not in accepted]
+        if refused:
+            raise HygieneError("board or archive changed during the run: " + ", ".join(refused))
+        digest, changed = write_snapshot(state_dir, current)
+        if changed:
+            state.append_event(state_dir, {
+                "ts": state.now(), "story": None, "agent": "masflow", "mode": "board_snapshot",
+                "status": "success", "message": "board_snapshot: advanced", "board_snapshot_sha256": digest,
+            })
+        return changed
+
+
+def snapshot_state(state_dir: Path) -> tuple[str, str | None]:
+    """`first` | `verified` | `missing` | `altered`, with the ts of the last digest event."""
+    recorded_ts: str | None = None
+    has_event = False
+    readable = True
+    try:
+        for event in state.read_events(state_dir):
+            if isinstance(event, dict) and "board_snapshot_sha256" in event:
+                has_event = True
+                ts = event.get("ts")
+                recorded_ts = ts if isinstance(ts, str) else None
+    except (OSError, UnicodeDecodeError):
+        readable = False
+    exists = os.path.lexists(state_dir / SNAPSHOT_NAME)
+    if readable and not has_event and not exists:
+        return "first", None
+    try:
+        load_snapshot(state_dir)
+        return "verified", recorded_ts
+    except HygieneError:
+        pass
+    if readable and has_event and not exists:
+        return "missing", recorded_ts
+    return "altered", recorded_ts
+
+
 # --------------------------------------------------------------------------- collect
 
 def collect(
-    state_dir: Path, config: dict, projects: list[tuple[str, str, Path]], story: str | None
+    state_dir: Path,
+    config: dict,
+    projects: list[tuple[str, str, Path]],
+    story: str | None,
+    *,
+    board_text: str | None = None,
+    snapshot_required: bool = True,
 ) -> tuple[dict[str, list[Finding]], list[str]]:
     """Findings of the enabled rules; whatever cannot be evaluated becomes a cause, never an exception."""
     try:
@@ -576,9 +838,12 @@ def collect(
     resolved = [(name, path) for name, _, path in projects]
     found: dict[str, list[Finding]] = {}
 
-    if any(enabled[rule] for rule in (*BOARD_RULES, "parked_orphan")):
+    if any(enabled[rule] for rule in (*BOARD_RULES, "parked_orphan", TEXT_LOSS_RULE)):
+        board_read = False
         try:
-            cards = parse_board((state_dir / "board.md").read_text(encoding="utf-8"))
+            text = board_text if board_text is not None else (state_dir / "board.md").read_text(encoding="utf-8")
+            cards = parse_board(text)
+            board_read = True
             lint = lint_board(cards)
             for rule in BOARD_RULES:
                 if enabled[rule]:
@@ -587,6 +852,19 @@ def collect(
                 found["parked_orphan"] = parked_orphans(state_dir, open_ids(cards))
         except (HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
             causes.append(f"board: {exc}")
+        if board_read and enabled[TEXT_LOSS_RULE]:
+            try:
+                current = build_snapshot(state_dir, text)
+                try:
+                    earlier = load_snapshot(state_dir)
+                except HygieneError:
+                    if snapshot_required:
+                        raise
+                    found[TEXT_LOSS_RULE] = []
+                else:
+                    found[TEXT_LOSS_RULE] = text_loss(earlier, current)
+            except (HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
+                causes.append(f"{TEXT_LOSS_RULE}: {exc}")
     if enabled["unmerged_branch"]:
         try:
             found["unmerged_branch"] = unmerged_branches(resolved, prefix, main, story)
@@ -673,6 +951,9 @@ def evaluate(
         if baseline is not None and baseline["rules"].get(rule) and not on:
             drift.append(f"rule {rule} was on when the baseline was accepted and is off now: accept again")
     if baseline is not None:
+        stale = [rule for rule in RULES if rule not in baseline["rules"]]
+        if stale:
+            drift.append(f"rule set changed since the baseline was accepted ({', '.join(stale)}): accept again")
         for name in baseline["projects"]:
             if name not in project_names:
                 drift.append(f"project {name} is in the baseline and no longer configured: accept again")
@@ -722,6 +1003,7 @@ def accept(
     mode: str = "hygiene_accept",
     agent: str = "human",
     extra: dict | None = None,
+    board_text: str | None = None,
 ) -> dict[str, int]:
     """Baseline := the current findings. Refused while anything could not be evaluated or without a reason."""
     if errors:
@@ -737,5 +1019,8 @@ def accept(
         "projects": sorted(set(project_names)), "findings": findings,
     }
     with state.locked(state_dir):
+        if rules[TEXT_LOSS_RULE] and board_text is not None:
+            digest, _ = write_snapshot(state_dir, build_snapshot(state_dir, board_text))
+            extra = {**(extra or {}), "board_snapshot_sha256": digest}
         write_baseline(state_dir, data, mode, agent, extra)
     return {rule: len(ids) for rule, ids in findings.items()}
