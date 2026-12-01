@@ -1139,6 +1139,10 @@ def cmd_hygiene_accept(ws: Workspace, args: argparse.Namespace) -> None:
     if not terminal_attached():
         refuse("hygiene accept needs a terminal: only a person at a terminal can accept")
     print("\n".join(f"{rule}: {count}" for rule, count in counts.items()))
+    snapshot_state, snapshot_ts = hygiene.snapshot_state(ws.state_dir) if enabled[hygiene.TEXT_LOSS_RULE] else ("off", None)
+    if snapshot_state in ("missing", "altered"):
+        since = hygiene._escape(snapshot_ts) if snapshot_ts is not None else "unknown"
+        print(f"warning: board snapshot is {snapshot_state}: text lost since {since} cannot be checked")
     question = f"Type {total} to record these {total} findings as the accepted baseline:"
     if not human_confirms(str(total), question):
         refuse("hygiene accept refused: the typed count did not match")
@@ -1149,12 +1153,14 @@ def cmd_hygiene_accept(ws: Workspace, args: argparse.Namespace) -> None:
     names = [name for name, _, _ in hygiene_projects(ws) if isinstance(name, str)]
     try:
         accepted = hygiene.accept(ws.state_dir, found, [], enabled, names, reason,
-                                  extra={"reason": reason, "counts": counts, "tool_commit": tool_commit},
+                                  extra={"reason": reason, "counts": counts, "tool_commit": tool_commit,
+                                         "snapshot_state": snapshot_state},
                                   board_text=text)
     except hygiene.HygieneError as exc:
         refuse(f"hygiene accept refused: {exc}")
     emit(gitops.envelope("success", f"hygiene baseline accepted ({total} findings)",
-                         {"counts": accepted, "tool_commit": tool_commit}, "hygiene baseline accepted"))
+                         {"counts": accepted, "tool_commit": tool_commit, "snapshot_state": snapshot_state},
+                         "hygiene baseline accepted"))
 
 
 def gate_blockers(report: hygiene.Report, leftovers: list[hygiene.Finding]) -> dict:
