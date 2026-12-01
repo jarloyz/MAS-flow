@@ -13,7 +13,8 @@ Pipeline steps that need no model (each prints a result envelope as JSON):
     masflow.py git create-branch|commit-slice|rollback-slice|push-branch|merge-story --project <name> ...
     masflow.py checks --project <name> --files <file> ...      # projects[].slice_checks on the slice files
     masflow.py verify [--project <name>] [--accept-baseline]   # full suites vs baseline.json -> verify_log.md
-    masflow.py archive-story                                   # handoff + slices -> archive/<story>/, handoff reset
+    masflow.py hygiene [--json]                                # board/git hygiene vs the accepted baseline
+    masflow.py archive-story                                   # hygiene-gated: handoff + slices -> archive/<story>/, handoff reset
     masflow.py stats [--days N] [--json]                       # lead time, gate yield, agent time, budgets
 
 Layout
@@ -39,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitops  # noqa: E402
+import hygiene  # noqa: E402
 import related_tests  # noqa: E402
 import runs  # noqa: E402
 import state  # noqa: E402
@@ -435,7 +437,7 @@ CLAUDE_ORCHESTRATOR_ADAPTER = """## RUNTIME: CLAUDE CODE
 You are the **main Claude Code session** running the `/masflow` skill. Invocation arguments: `$ARGUMENTS`
 
 - **Delegate** with the `Agent` tool: `subagent_type` = agent name from the roster; `prompt` = the delegation payload (section 5) as JSON plus one sentence of instruction. Subagents have no memory of this conversation.
-- **Mechanical steps** run with the `Bash` tool, one command per call, from `{{WORKSPACE}}`: `{{MASFLOW_CLI}} <log|git|checks|verify|archive-story|status|stats> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- **Mechanical steps** run with the `Bash` tool, one command per call, from `{{WORKSPACE}}`: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - Run dependent steps in the **foreground** (`run_in_background: false`). Launch the steps the pipeline marks as parallel (plan gates, story-close gates, `survey` per area, slices of one wave) as several `Agent` calls in **one message**.
 - **Per-mode models** (from `mode_models` in the config; the `model` parameter of the Agent call overrides the agent's own model for that call only):
 {{MODE_MODELS}}
@@ -610,7 +612,7 @@ This workspace runs the **MAS-Flow** pipeline (methodology in `{MASFLOW_DIR.rela
 - `/masflow <goal|card>` starts a story (planner → options → you choose), `/masflow next` runs the next step, `/masflow status` / `/masflow board` show the state, `/masflow map [project|area]` maps the product (run it first on a new workspace).
 - While running `/masflow`, the main session is the **orchestrator**: it delegates to the subagents below and edits only `{state}/` files.
 - Pipeline state: `{state}/handoff.md` (YAML front matter) and one spec per slice in `{state}/slices/`. Task flow: `{state}/board.md`. What the product does: `{state}/product_map.md` (capabilities `CAP-...`, every story links one). Lessons: `{state}/lessons.md` (Active Rules are binding).
-- Mechanical steps are commands, not agents: `{MASFLOW_CLI} log | git | checks | verify | archive-story | stats` (`check` validates config, prompts and context budgets).
+- Mechanical steps are commands, not agents: `{MASFLOW_CLI} log | git | checks | verify | hygiene | archive-story | stats` (`check` validates config, prompts and context budgets).
 - Agents are generated: edit `MAS-Flow/agents/` (methodology), `{state}/agents/` (project-specific) or `{CONFIG_NAME}`, then run `python3 MAS-Flow/scripts/masflow.py sync`.
 
 {chr(10).join(rows)}{standalone}
@@ -637,7 +639,7 @@ OPENCODE_STANDALONE_ADAPTER = """## RUNTIME: OPENCODE
 OPENCODE_ORCHESTRATOR_ADAPTER = """## RUNTIME: OPENCODE
 
 - You are the primary OpenCode agent. Delegate with the task tool (`subagent_type` = agent name) passing the delegation payload. Ask the Human directly at every gate, in {{HUMAN_LANGUAGE}}.
-- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|archive-story|status|stats> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - You may edit only files inside `{{STATE_DIR}}/` (always pass the absolute `filePath`); the handoff front matter and Execution Log only through `{{MASFLOW_CLI}} log`.
 """
 
@@ -766,6 +768,7 @@ def cmd_check(ws: Workspace) -> None:
         problems.append(f"config.budgets: unknown keys {', '.join(unknown)} (known: {', '.join(state.DEFAULT_BUDGETS)})")
     if (ws.config.get("gates") or {}).get("guard_code_audit", "risk") not in ("risk", "always"):
         problems.append("config.gates.guard_code_audit must be `risk` or `always`")
+    problems += [f"config.gates.hygiene: {problem}" for problem in hygiene.config_problems(ws.config)]
     for template in STATE_TEMPLATES:
         if not ws.state(template).exists():
             problems.append(f"missing state file {ws.state(template)}")
@@ -839,14 +842,15 @@ def find_project(ws: Workspace, name: str) -> dict:
 
 
 def record(ws: Workspace, agent: str, status: str, message: str, *, mode: str | None = None, slice_id: str | None = None,
-           slice_updates: dict | None = None, updates: dict | None = None, touch: bool = True) -> dict:
+           slice_updates: dict | None = None, updates: dict | None = None, touch: bool = True,
+           extra: dict | None = None) -> dict:
     """Persist one result: Execution Log line, front matter, slice table row and the event log."""
     with state.locked(ws.state_dir):
-        return _record(ws, agent, status, message, mode, slice_id, slice_updates, updates, touch)
+        return _record(ws, agent, status, message, mode, slice_id, slice_updates, updates, touch, extra)
 
 
 def _record(ws: Workspace, agent: str, status: str, message: str, mode: str | None, slice_id: str | None,
-            slice_updates: dict | None, updates: dict | None, touch: bool) -> dict:
+            slice_updates: dict | None, updates: dict | None, touch: bool, extra: dict | None = None) -> dict:
     path = ws.state("handoff.md")
     if not path.exists():
         return {}
@@ -870,6 +874,7 @@ def _record(ws: Workspace, agent: str, status: str, message: str, mode: str | No
     state.write_atomic(path, text)
     merged = {**meta, **changes}
     state.append_event(ws.state_dir, {
+        **(extra or {}),
         "ts": state.now(), "story": merged.get("story"), "track": merged.get("track"), "phase": merged.get("phase"),
         "agent": agent, "mode": mode, "status": status, "slice": slice_id,
         "slice_status": (slice_updates or {}).get("Status"), "message": " ".join(message.split())[:300],
@@ -1026,11 +1031,170 @@ def cmd_verify(ws: Workspace, args: argparse.Namespace) -> None:
     emit(result)
 
 
+def terminal_attached() -> bool:
+    """True only when a person can answer: stdin AND stdout are terminals. Nothing alters this."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def human_confirms(expected: str, question: str) -> bool:
+    """Ask on the terminal and accept exactly one typed line equal to `expected`. Never True without a terminal."""
+    if not terminal_attached():
+        return False
+    print(question, flush=True)
+    return sys.stdin.readline().strip() == expected
+
+
+def refuse(summary: str, data: dict | None = None) -> None:
+    emit(gitops.envelope("error", summary, data, summary))
+
+
+def hygiene_projects(ws: Workspace) -> list[tuple[str, str, Path]]:
+    return [(p.get("name"), p.get("path", "."), ws.project_path(p)) for p in ws.config.get("projects", [])]
+
+
+def hygiene_enabled(ws: Workspace) -> dict[str, bool]:
+    try:
+        return hygiene.enabled_rules(ws.config)
+    except hygiene.HygieneError:
+        return {rule: True for rule in hygiene.RULES}
+
+
+def current_story(ws: Workspace) -> str | None:
+    if not ws.state("handoff.md").exists():
+        return None
+    story = read_handoff(ws)[0].get("story")
+    return str(story) if story else None
+
+
+def hygiene_gate(ws: Workspace, story: str | None, leftovers: bool) -> tuple[hygiene.Report, list[hygiene.Finding]]:
+    """The closure gate: collected findings against the baseline, plus what `story` leaves behind when asked."""
+    projects = hygiene_projects(ws)
+    found, causes = hygiene.collect(ws.state_dir, ws.config, projects, story)
+    baseline = None
+    try:
+        baseline = hygiene.load_baseline(ws.state_dir)
+    except hygiene.HygieneError as exc:
+        causes.append(str(exc))
+    left: list[hygiene.Finding] = []
+    if leftovers and story and not causes:
+        git_config = ws.config.get("git") if isinstance(ws.config.get("git"), dict) else {}
+        try:
+            cards = hygiene.parse_board(ws.state("board.md").read_text(encoding="utf-8"))
+            left = hygiene.story_leftovers(
+                ws.state_dir, [(name, path) for name, _, path in projects],
+                git_config.get("branch_prefix", "masflow/"), git_config.get("main_branch", "main"), story, cards,
+            )
+        except (hygiene.HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
+            causes.append(f"leftovers: {exc}")
+    names = [name for name, _, _ in projects if isinstance(name, str)]
+    return hygiene.evaluate(found, causes, baseline, hygiene_enabled(ws), names), left
+
+
+def cmd_hygiene(ws: Workspace, args: argparse.Namespace) -> None:
+    report, _ = hygiene_gate(ws, current_story(ws), False)
+    removed: dict[str, list[str]] = {}
+    if report.green:
+        try:
+            removed = hygiene.ratchet(ws.state_dir, report)
+        except hygiene.HygieneError as exc:
+            report.errors.append(str(exc))
+    status = "success" if report.green else "error" if report.errors else "needs_human"
+    if args.json:
+        summary = "hygiene green" if report.green else "hygiene red"
+        emit(gitops.envelope(status, summary, {**report.to_dict(), "removed": removed,
+                                              "baseline": str(ws.state(hygiene.BASELINE_NAME))}, summary))
+    print(report.render())
+    print(f"hygiene: {'green' if report.green else 'red'}")
+    sys.exit(EXIT_CODES[status])
+
+
+def cmd_hygiene_accept(ws: Workspace, args: argparse.Namespace) -> None:
+    reason = args.reason.strip()
+    if not reason:
+        refuse("hygiene accept needs a non-blank --reason")
+    found, causes = hygiene.collect(ws.state_dir, ws.config, hygiene_projects(ws), None)
+    if causes:
+        refuse("hygiene accept refused: the board cannot be evaluated", {"errors": causes})
+    enabled = hygiene_enabled(ws)
+    counts = {rule: len({item.id for item in found.get(rule, [])}) for rule in hygiene.RULES if enabled[rule]}
+    total = sum(counts.values())
+    if not terminal_attached():
+        refuse("hygiene accept needs a terminal: only a person at a terminal can accept")
+    print("\n".join(f"{rule}: {count}" for rule, count in counts.items()))
+    question = f"Type {total} to record these {total} findings as the accepted baseline:"
+    if not human_confirms(str(total), question):
+        refuse("hygiene accept refused: the typed count did not match")
+    try:
+        tool_commit = (hygiene.git_lines(Path(__file__).resolve().parent, "rev-parse", "HEAD") or [None])[0]
+    except hygiene.HygieneError:
+        tool_commit = None
+    names = [name for name, _, _ in hygiene_projects(ws) if isinstance(name, str)]
+    try:
+        accepted = hygiene.accept(ws.state_dir, found, [], enabled, names, reason,
+                                  extra={"reason": reason, "counts": counts, "tool_commit": tool_commit})
+    except hygiene.HygieneError as exc:
+        refuse(f"hygiene accept refused: {exc}")
+    emit(gitops.envelope("success", f"hygiene baseline accepted ({total} findings)",
+                         {"counts": accepted, "tool_commit": tool_commit}, "hygiene baseline accepted"))
+
+
+def gate_blockers(report: hygiene.Report, leftovers: list[hygiene.Finding]) -> dict:
+    return {
+        "new": {rule: row["new"] for rule, row in report.rows.items() if row["new"]},
+        "leftovers": [{"rule": item.rule, "id": item.id, "detail": item.detail} for item in leftovers],
+        "errors": list(report.errors), "drift": list(report.drift),
+    }
+
+
+def blocker_count(blockers: dict) -> int:
+    return (sum(len(ids) for ids in blockers["new"].values()) + len(blockers["leftovers"])
+            + len(blockers["errors"]) + len(blockers["drift"]))
+
+
 def cmd_archive(ws: Workspace) -> None:
     meta, _ = read_handoff(ws)
     story = meta.get("story")
     if not story:
         die("the handoff has no story to archive (already idle)")
+    report, leftovers = hygiene_gate(ws, str(story), True)
+    if report.green and not leftovers:
+        try:
+            hygiene.ratchet(ws.state_dir, report)
+        except hygiene.HygieneError as exc:
+            die(str(exc))
+        archive_now(ws, story)
+        return
+    blockers = gate_blockers(report, leftovers)
+    status = "error" if report.errors else "needs_human"
+    summary = f"archive refused: {blocker_count(blockers)} hygiene finding(s) block story {story}"
+    record(ws, "masflow", status, summary, mode="archive_story", touch=False)
+    emit(gitops.envelope(status, summary, blockers, summary))
+
+
+def cmd_hygiene_override(ws: Workspace, args: argparse.Namespace) -> None:
+    story = current_story(ws)
+    if not story:
+        refuse("the handoff has no story to archive (already idle)")
+    reason = args.reason.strip()
+    if not reason:
+        refuse("hygiene override needs a non-blank --reason")
+    report, leftovers = hygiene_gate(ws, story, True)
+    if report.green and not leftovers:
+        refuse("the hygiene gate is green: nothing to override, use archive-story")
+    blockers = gate_blockers(report, leftovers)
+    count = blocker_count(blockers)
+    if not terminal_attached():
+        refuse("hygiene override needs a terminal: only a person at a terminal can override")
+    question = f"Type {count} to archive {hygiene._escape(story)} despite these {count} hygiene findings:"
+    if not human_confirms(str(count), question):
+        refuse("hygiene override refused: the typed count did not match", blockers)
+    record(ws, "human", "warnings", f"hygiene override: {reason} ({count} findings)", mode="hygiene_override",
+           touch=False, extra={"reason": reason, "findings": blockers["new"], "leftovers": blockers["leftovers"],
+                               "errors": blockers["errors"], "drift": blockers["drift"]})
+    archive_now(ws, story)
+
+
+def archive_now(ws: Workspace, story: str) -> None:
     record(ws, "masflow", "success", f"story {story} archived", mode="archive_story", updates={"status": "complete"})
     try:
         target = state.archive_story(ws.state_dir, (TEMPLATES_DIR / "handoff.md").read_text(encoding="utf-8"), story)
@@ -1121,11 +1285,20 @@ def cmd_init(root: Path, interactive: bool) -> None:
     ws = Workspace(root, config)
     ws.state_dir.mkdir(parents=True, exist_ok=True)
     (ws.state_dir / "agents").mkdir(exist_ok=True)
+    new_workspace = not ws.state("board.md").exists()
     for template in STATE_TEMPLATES:
         target = ws.state(template)
         if not target.exists():
             target.write_text((TEMPLATES_DIR / template).read_text(encoding="utf-8"), encoding="utf-8")
             print(f"masflow: created {target.relative_to(root)}")
+    if new_workspace and not ws.state(hygiene.BASELINE_NAME).exists():
+        try:
+            hygiene.accept(ws.state_dir, {}, [], hygiene.enabled_rules(config),
+                           [p["name"] for p in config.get("projects", []) if isinstance(p.get("name"), str)],
+                           "init: new workspace", mode="hygiene_init", agent="masflow")
+            print(f"masflow: created {ws.state(hygiene.BASELINE_NAME).relative_to(root)} (empty)")
+        except hygiene.HygieneError as exc:
+            print(f"masflow: hygiene baseline not seeded: {exc}")
 
     if "claude-code" in config.get("runtimes", []):
         claude_md = root / "CLAUDE.md"
@@ -1140,7 +1313,7 @@ def cmd_init(root: Path, interactive: bool) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="MAS-Flow CLI")
+    parser = argparse.ArgumentParser(description="MAS-Flow CLI", allow_abbrev=False)
     parser.add_argument("--workspace", help="workspace root (defaults to the nearest directory with masflow.config.json)")
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init", help="install MAS-Flow in a workspace")
@@ -1196,7 +1369,16 @@ def main() -> None:
     verify.add_argument("--project", help="only this project (default: all)")
     verify.add_argument("--accept-baseline", action="store_true", help="record the current failures as the known baseline (Human decision)")
 
-    sub.add_parser("archive-story", help="move handoff + slices to archive/<story>/ and reset the handoff")
+    hygiene_parser = sub.add_parser("hygiene", help="board and git hygiene against the accepted baseline", allow_abbrev=False)
+    hygiene_parser.add_argument("--json", action="store_true", help="print a result envelope")
+    accept_parser = sub.add_parser("hygiene-accept", help="Human only, at a terminal: accept the current findings as the baseline",
+                                   allow_abbrev=False)
+    accept_parser.add_argument("--reason", required=True, help="why the current findings are accepted")
+    override_parser = sub.add_parser("hygiene-override", help="Human only, at a terminal: archive despite hygiene findings",
+                                     allow_abbrev=False)
+    override_parser.add_argument("--reason", required=True, help="why the story is archived despite the findings")
+
+    sub.add_parser("archive-story", help="move handoff + slices to archive/<story>/ and reset the handoff (hygiene-gated)")
 
     stats_parser = sub.add_parser("stats", help="lead time per story, gate yield, agent time, budgets")
     stats_parser.add_argument("--days", type=int, help="only the last N days")
@@ -1210,7 +1392,8 @@ def main() -> None:
         return
     ws = find_workspace(args.workspace)
     with_args = {"related-tests": cmd_related_tests, "log": cmd_log, "git": cmd_git, "checks": cmd_checks,
-                 "verify": cmd_verify, "stats": cmd_stats}
+                 "verify": cmd_verify, "stats": cmd_stats, "hygiene": cmd_hygiene,
+                 "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override}
     if args.command in with_args:
         with_args[args.command](ws, args)
         return

@@ -8,12 +8,12 @@
 | `slices/slice-<id>.md` | The spec of ONE slice. An agent working on a slice reads its file, never the other slices. | architect |
 | `core_architecture.md` | Canonical architecture contract (stack, patterns, bounded contexts, rules). | documenter, only with Human approval |
 | `product_map.md` | What the product does: areas → capabilities (`CAP-<AREA>-<NN>`) with status, entry points, components, stories. | documenter |
-| `board.md` | Task flow of the workspace: Inbox → Ready → In Progress → Blocked → Done. WIP 1. | planner/documenter add to Inbox · orchestrator moves to In Progress/Blocked · documenter moves to Done |
+| `board.md` | Task flow of the workspace: Inbox → Ready → In Progress → Blocked → Done. WIP 1. | planner/documenter add to Inbox · orchestrator moves to In Progress/Blocked · documenter moves to Done. An open card needs `track:`; a follow-up card needs `cap:` and a track. |
 | `repository_map.md` | Where things live, by project and area (never by story). | documenter |
 | `functional_map.md` | What does X / where is X: one entry per canonical component. Prevents duplicate implementations. | documenter |
 | `lessons.md` | Recurring failures turned into rules. Its **Active Rules are binding** for the roles they name. Also records *Escapes*: defects no gate caught. | documenter |
 | `history.md` | Completed stories and ADRs. | documenter |
-| `events.jsonl`, `verify_log.md`, `baseline.json`, `archive/` | Machine records: one event per result, verify runs, known failing tests, closed stories. | `masflow.py` only |
+| `events.jsonl`, `verify_log.md`, `baseline.json`, `hygiene_baseline.json`, `archive/` | Machine records: one event per result, verify runs, known failing tests, accepted hygiene findings, closed stories. | `masflow.py` only |
 
 Absolute paths: handoff `{{HANDOFF}}`, slice specs `{{SLICES_DIR}}/slice-<id>.md`, architecture `{{CORE_ARCH}}`, product map `{{PRODUCT_MAP}}`, board `{{BOARD}}`, lessons `{{LESSONS}}`.
 

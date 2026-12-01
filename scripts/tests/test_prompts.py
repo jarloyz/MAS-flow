@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import hygiene  # noqa: E402
 import masflow  # noqa: E402
 import state  # noqa: E402
 
@@ -71,6 +72,21 @@ class RenderTest(unittest.TestCase):
             opencode = (Path(tmp) / ".opencode" / "agents" / "orchestrator.md").read_text(encoding="utf-8")
             self.assertIn("  bash: true", opencode)
 
+    def test_generated_skill_describes_the_hygiene_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
+            config["runtimes"] = ["claude-code"]
+            ws = masflow.Workspace(Path(tmp), config)
+            agents = masflow.resolve_agents(ws)
+            values = masflow.placeholder_values(ws, agents)
+            masflow.RUNTIMES["claude-code"](ws, agents, values)
+            skill = (Path(tmp) / ".claude" / "skills" / "masflow" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("masflow.py hygiene --json", skill)
+            self.assertRegex(skill, r"stop with `needs_human`[^\n]*before the planner")
+            self.assertIn("`hygiene-accept` and `hygiene-override` are Human-only", skill)
+            self.assertIn("a red `archive-story`", skill)
+            self.assertRegex(skill, r"ratchets the baseline down[^\n]*never added[^\n]*only the Human's accept adds ids")
+
 
 class ProtocolConsistencyTest(unittest.TestCase):
     def test_agents_only_use_canonical_statuses(self):
@@ -108,7 +124,8 @@ class ProtocolConsistencyTest(unittest.TestCase):
                 self.assertIsNone(match, f"{path.name}:{number} names '{match.group(0) if match else ''}': move it to a pack")
 
     def test_pipeline_commands_in_prompts_exist_in_the_cli(self):
-        known = {"status", "check", "stats", "log", "git", "checks", "verify", "archive-story", "related-tests", "sync", "init"}
+        known = {"status", "check", "stats", "log", "git", "checks", "verify", "archive-story", "related-tests", "sync", "init",
+             "hygiene", "hygiene-accept", "hygiene-override"}
         git_operations = {"create-branch", "commit-slice", "rollback-slice", "push-branch", "merge-story"}
         for path in CORE:
             text = path.read_text(encoding="utf-8")
@@ -125,6 +142,22 @@ class ProtocolConsistencyTest(unittest.TestCase):
         # a prompt is read on every run of its agent: keep each core file under 18 KB
         for path in CORE:
             self.assertLess(path.stat().st_size, 18 * 1024, path.name)
+
+
+    def test_protocol_describes_hygiene_runs_ratchet_and_override(self):
+        protocol = (ROOT / "docs" / "protocol.md").read_text(encoding="utf-8")
+        for needle in ("story start: masflow.py hygiene", "needs_human", "before the planner", "archive-story",
+                       "hygiene_baseline.json", "gates.hygiene", "hygiene-accept", "hygiene-override",
+                       "sha256", "Ratchet", "handoff.parked-<ID>.md", "parked/<ID>/slice-*.md", "masflow.py"):
+            self.assertIn(needle, protocol)
+        for rule in hygiene.RULES:
+            self.assertIn(f"`{rule}`", protocol)
+
+    def test_shared_protocol_names_baseline_and_card_fields(self):
+        shared = (masflow.CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+        self.assertIn("`hygiene_baseline.json`", shared)
+        self.assertIn("An open card needs `track:`", shared)
+        self.assertIn("a follow-up card needs `cap:` and a track", shared)
 
 
 class DriftTest(unittest.TestCase):
@@ -152,7 +185,7 @@ class DriftTest(unittest.TestCase):
             if not path.name.startswith("_"):
                 self.assertIn(path.stem.replace("_", " "), roles, f"docs/roles.md does not describe {path.stem}")
         protocol = (ROOT / "docs" / "protocol.md").read_text(encoding="utf-8")
-        for command in ("masflow.py log", "masflow.py verify", "masflow.py archive-story", "masflow.py stats", "masflow.py check"):
+        for command in ("masflow.py log", "masflow.py verify", "masflow.py archive-story", "masflow.py stats", "masflow.py check", "masflow.py hygiene"):
             self.assertIn(command, protocol)
 
 
