@@ -16,6 +16,7 @@ Pipeline steps that need no model (each prints a result envelope as JSON):
     masflow.py hygiene [--json]                                # board/git hygiene vs the accepted baseline
     masflow.py archive-story                                   # hygiene-gated: handoff + slices -> archive/<story>/, handoff reset
     masflow.py stats [--days N] [--json]                       # lead time, gate yield, agent time, budgets
+    masflow.py panel [--json | --compact | --line]             # read-only control panel of the workspace state
 
 Layout
   MAS-Flow/agents/core/        generic agents + _shared.md protocol      (portable)
@@ -41,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitops  # noqa: E402
 import hygiene  # noqa: E402
+import panel  # noqa: E402
 import related_tests  # noqa: E402
 import runs  # noqa: E402
 import state  # noqa: E402
@@ -1199,6 +1201,18 @@ def archive_now(ws: Workspace, story: str) -> None:
                          {"archive": str(target)}, f"{story} archived"))
 
 
+def cmd_panel(ws: Workspace, args: argparse.Namespace) -> None:
+    data = panel.build(ws.state_dir, ws.config)
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+    elif args.compact:
+        print(panel.render_compact(data))
+    elif args.line:
+        print(panel.render_line(data))
+    else:
+        print(panel.render_text(data))
+
+
 def cmd_stats(ws: Workspace, args: argparse.Namespace) -> None:
     events = state.read_events(ws.state_dir)
     if args.days:
@@ -1380,6 +1394,12 @@ def main() -> None:
     stats_parser.add_argument("--days", type=int, help="only the last N days")
     stats_parser.add_argument("--transcripts", help="Claude Code project transcript directory (auto-detected by default)")
     stats_parser.add_argument("--json", action="store_true")
+    panel_parser = sub.add_parser("panel", help="read-only control panel: pipeline, board, hygiene, verify, plan",
+                                  allow_abbrev=False)
+    panel_form = panel_parser.add_mutually_exclusive_group()
+    panel_form.add_argument("--json", action="store_true", help="one JSON document")
+    panel_form.add_argument("--compact", action="store_true", help="at most 25 lines / 2048 bytes, for a session start")
+    panel_form.add_argument("--line", action="store_true", help="one line")
     args = parser.parse_args()
 
     if args.command == "init":
@@ -1389,7 +1409,8 @@ def main() -> None:
     ws = find_workspace(args.workspace)
     with_args = {"related-tests": cmd_related_tests, "log": cmd_log, "git": cmd_git, "checks": cmd_checks,
                  "verify": cmd_verify, "stats": cmd_stats, "hygiene": cmd_hygiene,
-                 "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override}
+                 "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
+                 "panel": cmd_panel}
     if args.command in with_args:
         with_args[args.command](ws, args)
         return
