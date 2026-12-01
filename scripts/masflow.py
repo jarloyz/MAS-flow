@@ -16,6 +16,7 @@ Pipeline steps that need no model (each prints a result envelope as JSON):
     masflow.py hygiene [--json]                                # board/git hygiene vs the accepted baseline
     masflow.py archive-story                                   # hygiene-gated: handoff + slices -> archive/<story>/, handoff reset
     masflow.py stats [--days N] [--json]                       # lead time, gate yield, agent time, budgets
+    masflow.py panel [--json | --compact | --line]             # read-only control panel of the workspace state
 
 Layout
   MAS-Flow/agents/core/        generic agents + _shared.md protocol      (portable)
@@ -41,9 +42,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitops  # noqa: E402
 import hygiene  # noqa: E402
+import panel  # noqa: E402
 import related_tests  # noqa: E402
 import runs  # noqa: E402
 import state  # noqa: E402
+from state import parse_scalar, split_front_matter  # noqa: E402
 import stats  # noqa: E402
 
 MASFLOW_DIR = Path(__file__).resolve().parents[1]
@@ -78,37 +81,6 @@ PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
 def die(msg: str) -> None:
     print(f"masflow: {msg}", file=sys.stderr)
     sys.exit(1)
-
-
-def parse_scalar(raw: str):
-    raw = raw.strip()
-    if raw.startswith("[") and raw.endswith("]"):
-        return [item.strip().strip("'\"") for item in raw[1:-1].split(",") if item.strip()]
-    if raw in ("null", "~", ""):
-        return None
-    if raw in ("true", "false"):
-        return raw == "true"
-    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
-        return raw[1:-1]
-    return raw
-
-
-def split_front_matter(text: str) -> tuple[dict, str]:
-    """Parse a flat YAML front matter block (key: value, inline lists). Returns (meta, body)."""
-    if not text.startswith("---\n"):
-        return {}, text
-    end = text.find("\n---\n", 4)
-    if end == -1:
-        return {}, text
-    meta: dict = {}
-    for line in text[4:end].splitlines():
-        if not line.strip() or line.lstrip().startswith("#") or ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        if not value.strip().startswith(('"', "'")):  # a quoted value may contain " #"
-            value = value.split(" #", 1)[0]
-        meta[key.strip()] = parse_scalar(value)
-    return meta, text[end + 5:].lstrip("\n")
 
 
 def yaml_quote(value: str) -> str:
@@ -437,7 +409,7 @@ CLAUDE_ORCHESTRATOR_ADAPTER = """## RUNTIME: CLAUDE CODE
 You are the **main Claude Code session** running the `/masflow` skill. Invocation arguments: `$ARGUMENTS`
 
 - **Delegate** with the `Agent` tool: `subagent_type` = agent name from the roster; `prompt` = the delegation payload (section 5) as JSON plus one sentence of instruction. Subagents have no memory of this conversation.
-- **Mechanical steps** run with the `Bash` tool, one command per call, from `{{WORKSPACE}}`: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- **Mechanical steps** run with the `Bash` tool, one command per call, from `{{WORKSPACE}}`: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - Run dependent steps in the **foreground** (`run_in_background: false`). Launch the steps the pipeline marks as parallel (plan gates, story-close gates, `survey` per area, slices of one wave) as several `Agent` calls in **one message**.
 - **Per-mode models** (from `mode_models` in the config; the `model` parameter of the Agent call overrides the agent's own model for that call only):
 {{MODE_MODELS}}
@@ -493,8 +465,8 @@ def generate_claude(ws: Workspace, agents: dict[str, Agent], values: dict[str, s
         if agent.is_orchestrator:
             header = (
                 "---\nname: masflow\n"
-                f"description: {yaml_quote('MAS-Flow orchestrator. /masflow <goal|card> starts a story, /masflow next runs the next pipeline step from handoff.md, /masflow status and /masflow board show state, /masflow map [project|area] maps the product, /masflow verify runs the daily full suites, /masflow stats shows where the time goes. Delegates every task to MAS-Flow subagents; never writes code.')}\n"
-                'argument-hint: "<goal|card> | next | status | board | map [scope] | verify | stats"\n---\n\n'
+                f"description: {yaml_quote('MAS-Flow orchestrator. /masflow <goal|card> starts a story, /masflow next runs the next pipeline step from handoff.md, /masflow status and /masflow board show state, /masflow control runs control mode (panel, what is next, queue upkeep; never runs a story), /masflow map [project|area] maps the product, /masflow verify runs the daily full suites, /masflow stats shows where the time goes. Delegates every task to MAS-Flow subagents; never writes code.')}\n"
+                'argument-hint: "<goal|card> | next | status | board | control | map [scope] | verify | stats"\n---\n\n'
                 f"<!-- {GENERATED_MARK} — edit MAS-Flow/agents or {CONFIG_NAME}, then run `masflow.py sync` -->\n\n"
             )
             content = header + full_prompt(agent, values, CLAUDE_ORCHESTRATOR_ADAPTER)
@@ -555,7 +527,7 @@ def write_claude_settings(ws: Workspace) -> list[str]:
     prefix = '"$CLAUDE_PROJECT_DIR"/' if not Path(hooks_rel).is_absolute() else ""
     ours = {
         "PreToolUse": {"matcher": "Bash", "hooks": [{"type": "command", "command": f"python3 {prefix}{hooks_rel}/command_guard.py"}]},
-        "SessionStart": {"hooks": [{"type": "command", "command": f"python3 {prefix}{hooks_rel}/handoff_status.py"}]},
+        "SessionStart": {"hooks": [{"type": "command", "command": f"python3 {prefix}{hooks_rel}/handoff_status.py", "timeout": 5}]},
     }
     if any(p.get("format_on_edit") for p in ws.config.get("projects", [])):
         ours["PostToolUse"] = {
@@ -609,10 +581,10 @@ def write_claude_memory(ws: Workspace, agents: dict[str, Agent]) -> list[str]:
 
 This workspace runs the **MAS-Flow** pipeline (methodology in `{MASFLOW_DIR.relative_to(ws.root) if MASFLOW_DIR.is_relative_to(ws.root) else MASFLOW_DIR}/`).
 
-- `/masflow <goal|card>` starts a story (planner → options → you choose), `/masflow next` runs the next step, `/masflow status` / `/masflow board` show the state, `/masflow map [project|area]` maps the product (run it first on a new workspace).
+- `/masflow <goal|card>` starts a story (planner → options → you choose), `/masflow next` runs the next step, `/masflow status` / `/masflow board` show the state, `/masflow control` runs control mode, `/masflow map [project|area]` maps the product (run it first on a new workspace).
 - While running `/masflow`, the main session is the **orchestrator**: it delegates to the subagents below and edits only `{state}/` files.
 - Pipeline state: `{state}/handoff.md` (YAML front matter) and one spec per slice in `{state}/slices/`. Task flow: `{state}/board.md`. What the product does: `{state}/product_map.md` (capabilities `CAP-...`, every story links one). Lessons: `{state}/lessons.md` (Active Rules are binding).
-- Mechanical steps are commands, not agents: `{MASFLOW_CLI} log | git | checks | verify | hygiene | archive-story | stats` (`check` validates config, prompts and context budgets).
+- Mechanical steps are commands, not agents: `{MASFLOW_CLI} log | git | checks | verify | hygiene | archive-story | stats | panel` (`check` validates config, prompts and context budgets).
 - Agents are generated: edit `MAS-Flow/agents/` (methodology), `{state}/agents/` (project-specific) or `{CONFIG_NAME}`, then run `python3 MAS-Flow/scripts/masflow.py sync`.
 
 {chr(10).join(rows)}{standalone}
@@ -639,7 +611,7 @@ OPENCODE_STANDALONE_ADAPTER = """## RUNTIME: OPENCODE
 OPENCODE_ORCHESTRATOR_ADAPTER = """## RUNTIME: OPENCODE
 
 - You are the primary OpenCode agent. Delegate with the task tool (`subagent_type` = agent name) passing the delegation payload. Ask the Human directly at every gate, in {{HUMAN_LANGUAGE}}.
-- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - You may edit only files inside `{{STATE_DIR}}/` (always pass the absolute `filePath`); the handoff front matter and Execution Log only through `{{MASFLOW_CLI}} log`.
 """
 
@@ -1229,6 +1201,18 @@ def archive_now(ws: Workspace, story: str) -> None:
                          {"archive": str(target)}, f"{story} archived"))
 
 
+def cmd_panel(ws: Workspace, args: argparse.Namespace) -> None:
+    data = panel.build(ws.state_dir, ws.config)
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+    elif args.compact:
+        print(panel.render_compact(data))
+    elif args.line:
+        print(panel.render_line(data))
+    else:
+        print(panel.render_text(data))
+
+
 def cmd_stats(ws: Workspace, args: argparse.Namespace) -> None:
     events = state.read_events(ws.state_dir)
     if args.days:
@@ -1410,6 +1394,12 @@ def main() -> None:
     stats_parser.add_argument("--days", type=int, help="only the last N days")
     stats_parser.add_argument("--transcripts", help="Claude Code project transcript directory (auto-detected by default)")
     stats_parser.add_argument("--json", action="store_true")
+    panel_parser = sub.add_parser("panel", help="read-only control panel: pipeline, board, hygiene, verify, plan",
+                                  allow_abbrev=False)
+    panel_form = panel_parser.add_mutually_exclusive_group()
+    panel_form.add_argument("--json", action="store_true", help="one JSON document")
+    panel_form.add_argument("--compact", action="store_true", help="at most 25 lines / 2048 bytes, for a session start")
+    panel_form.add_argument("--line", action="store_true", help="one line")
     args = parser.parse_args()
 
     if args.command == "init":
@@ -1419,7 +1409,8 @@ def main() -> None:
     ws = find_workspace(args.workspace)
     with_args = {"related-tests": cmd_related_tests, "log": cmd_log, "git": cmd_git, "checks": cmd_checks,
                  "verify": cmd_verify, "stats": cmd_stats, "hygiene": cmd_hygiene,
-                 "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override}
+                 "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
+                 "panel": cmd_panel}
     if args.command in with_args:
         with_args[args.command](ws, args)
         return
