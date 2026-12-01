@@ -7,6 +7,7 @@ Fail-open: any failure of the panel (import, build, render, time limit, oversize
 one-line pipeline state, and the hook ALWAYS exits 0 with an empty stderr. Set MASFLOW_HOOK_PANEL=0 to
 force the one-line state.
 """
+import codecs
 import json
 import os
 import re
@@ -20,6 +21,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts"
 PANEL_TIME_LIMIT_S = 2.0
 VALUE_MAX = 200
 LEGACY_MAX = 600
+HANDOFF_MAX_BYTES = 65536
 KILL_SWITCH = "MASFLOW_HOOK_PANEL"
 
 _OFF_VALUES = frozenset(("0", "off", "false", "no"))
@@ -60,8 +62,20 @@ def safe(value: object, limit: int = VALUE_MAX) -> str:
     return text[:limit]
 
 
+def read_head(path: Path, limit: int | None = None) -> str:
+    """Strict UTF-8 text of at most the first `limit` bytes (the front matter sits at the top of the file).
+
+    One bounded read: a multi-byte character cut by the cap is dropped, any other invalid byte raises.
+    """
+    cap = HANDOFF_MAX_BYTES if limit is None else limit
+    with path.open("rb") as handle:
+        raw = handle.read(cap)
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    return decoder.decode(raw, final=len(raw) < cap)
+
+
 def legacy_line(handoff: Path) -> str | None:
-    meta = front_matter(handoff.read_text(encoding="utf-8"))
+    meta = front_matter(read_head(handoff))
     if not meta:
         line = (
             f"MAS-Flow: {safe(handoff)} uses a legacy format (no front matter). "
@@ -107,7 +121,7 @@ def compact_panel(state_dir: Path, config: dict) -> str:
     finally:
         if timed:
             signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, previous)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL if previous is None else previous)
     if not isinstance(text, str) or not text.strip():
         raise ValueError("empty compact panel")
     if len(text.splitlines()) > panel.COMPACT_MAX_LINES or len(text.encode("utf-8")) > panel.COMPACT_MAX_BYTES:

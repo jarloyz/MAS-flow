@@ -1,6 +1,7 @@
 import ast
 import sys
 import tempfile
+import unicodedata
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -188,6 +189,54 @@ class PanelCleanTest(PanelTestCase):
         self.assertEqual(panel.clean("12345", limit=5), "12345")
         self.assertEqual(panel.clean("123456", limit=5), "1234" + panel.MARK)
 
+    def test_clean_output_for_text_without_escape_is_unchanged(self) -> None:
+        # Outputs recorded from the unmodified clean() before the escape-sequence patterns were added.
+        long_line = ("w" * 50 + " ") * 60
+        table = (
+            ("plain text", "plain text"),
+            ("a\tb\nc", "a b c"),
+            ("<b>x</b>", "\u2039b\u203ax\u2039/b\u203a"),
+            ("a" + chr(0x07) + "b", "ab"),
+            ("a" + chr(0x202E) + "b", "ab"),
+            ("a" + chr(0x9B) + "b", "ab"),
+            ("a" + chr(0xFE0F) + "b" + chr(0xE0100), "ab"),
+            ("[31m", "[31m"),
+            ("]0;x", "]0;x"),
+            ("(B", "(B"),
+            ("back\\slash", "back\\slash"),
+            ("**bold**", "**bold**"),
+            ("y" * 500, "y" * 119 + "\u2026"),
+            (long_line, ("w" * 50 + " ") * 2 + "w" * 17 + "\u2026"),
+        )
+        for given, expected in table:
+            self.assertEqual(panel.clean(given), expected, repr(given[:30]))
+
+    def test_clean_drops_bare_escape_sequences_with_their_final_byte(self) -> None:
+        esc = chr(0x1B)
+        self.assertEqual(panel.clean("a" + esc + "c" + "b"), "ab")
+        for tail in ("(B", "7", "=", "#8"):
+            self.assertEqual(panel.clean(esc + tail), "", repr(tail))
+
+    def test_clean_drops_csi_with_intermediates_and_string_sequences(self) -> None:
+        esc, bel = chr(0x1B), chr(0x07)
+        for raw in (
+            esc + "[>0c",
+            esc + "[1 q",
+            esc + "P1$r" + esc + "\\",
+            esc + "_x" + bel,
+        ):
+            self.assertEqual(panel.clean(raw), "", repr(raw))
+        unterminated = panel.clean(esc + "]0;x")
+        self.assertEqual(unterminated, "0;x")
+        for raw in (esc + "[>0c" + "t", esc + "]0;x", "a" + esc + "(B" + esc + "[1 q" + "b"):
+            self.assertEqual(panel.clean(panel.clean(raw)), panel.clean(raw))
+
+    def test_clean_keeps_ordinary_text_around_sequences(self) -> None:
+        esc, bel = chr(0x1B), chr(0x07)
+        self.assertEqual(panel.clean("one " + esc + "(B" + "two " + esc + "[1 q" + "three"), "one two three")
+        self.assertEqual(panel.clean("x" + esc + "_payload" + bel + " y " + esc + "7" + "z"), "x y z")
+        self.assertEqual(panel.clean("keep [31m " + esc + "=" + "this"), "keep [31m this")
+
     def test_clean_neutralises_angle_brackets(self) -> None:
         out = panel.clean("<script>alert(1)</script>")
         self.assertNotIn("<", out)
@@ -261,6 +310,80 @@ class PanelReadOnlyTest(PanelTestCase):
         source = Path(panel.__file__).read_text(encoding="utf-8")
         self.assertNotIn("os.system", source)
         self.assertNotIn("BaseException", source)
+
+
+class PanelTitleTest(PanelTestCase):
+    def board(self, ready: str = "", blocked: str = "") -> dict:
+        text = f"# Board\n\n## Blocked\n{blocked}\n## Ready\n{ready}"
+        return self.build(fx.make_state(self.tmp, board=text))["board"]
+
+    def test_leading_bold_spans_are_stripped_from_titles(self) -> None:
+        board = self.board(
+            ready=(
+                "- [R-1] **(P1)** One span title · track: full\n"
+                "- [R-2] **(P1)** **(urgent)** **(x)** Several spans · track: full\n"
+                "- ~~[R-3]~~ **(P2)** Struck card · track: full\n"
+            ),
+            blocked="- [B-1] **(P1)** Blocked title · track: full · owner: me · next: go · review: 2999-01-01\n",
+        )
+        self.assertEqual(
+            [(c["id"], c["title"]) for c in board["ready"]],
+            [("R-1", "One span title"), ("R-2", "Several spans")],
+        )
+        self.assertEqual(board["blocked"][0]["title"], "Blocked title")
+
+    def test_title_of_only_spans_falls_back_to_span_text(self) -> None:
+        board = self.board(ready="- [R-1] **(P1)** **(urgent)** \u00b7 track: full\n")
+        self.assertEqual((board["ready"][0]["id"], board["ready"][0]["title"]), ("R-1", "(P1) (urgent)"))
+
+    def test_empty_title_shows_placeholder(self) -> None:
+        board = self.board(ready="- [R-1] \u00b7 track: full\n- [R-2] **** \u00b7 track: full\n")
+        self.assertEqual([c["title"] for c in board["ready"]], [panel.NO_TITLE, panel.NO_TITLE])
+
+    def test_inner_bold_span_is_kept(self) -> None:
+        board = self.board(ready="- [R-1] Fix **this** now \u00b7 track: full\n")
+        self.assertEqual(board["ready"][0]["title"], "Fix **this** now")
+
+    def test_span_only_fallback_is_cleaned_and_capped(self) -> None:
+        span = "".join(fx.hostile().splitlines()) + "x" * 500
+        board = self.board(ready=f"- [R-1] **{span}** \u00b7 track: full\n")
+        title = board["ready"][0]["title"]
+        self.assertNotEqual(title, panel.NO_TITLE)
+        self.assertTrue(title.startswith("a"), repr(title))
+        self.assertIn("script", title)
+        self.assertNotIn("<", title)
+        self.assertNotIn(">", title)
+        self.assertLessEqual(len(title), panel.FIELD_MAX)
+        for char in title:
+            self.assertNotIn(unicodedata.category(char), ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"), repr(char))
+        data = self.build(fx.make_state(self.tmp / "again", board=f"## Ready\n- [R-1] **{span}** \u00b7 track: full\n"))
+        self.assertTrue(panel.render_compact(data).startswith(panel.DATA_NOTICE))
+
+    def test_title_strip_leaves_cards_and_findings_unchanged(self) -> None:
+        pad = "w" * 2100
+        text = (
+            f"# Board\n\n## Blocked\n- [B-1] **(P1)** {pad} \u00b7 track: full \u00b7 owner: me \u00b7 next: go"
+            " \u00b7 review: 2999-01-01\n\n## Ready\n- [R-1] **(P1)** No track card\n"
+            "- [R-2] **(P2)** **(only)** \u00b7 track: full\n"
+        )
+        expected = [("no_track", "R-1")]
+
+        def findings() -> list[tuple[str, str]]:
+            return [(f.rule, f.id) for f in hygiene.lint_board(hygiene.parse_board(text))]
+
+        cards = hygiene.parse_board(text)
+        before = [card.text for card in cards]
+        self.assertEqual(findings(), expected)
+        result = self.build(fx.make_state(self.tmp, board=text))
+        self.assertEqual(findings(), expected)
+        for card in cards:
+            panel._title(card)
+        self.assertEqual([card.text for card in cards], before)
+        long_card = next(card for card in cards if card.raw_id == "B-1")
+        self.assertEqual(
+            (long_card.owner, long_card.next_action, long_card.review), ("me", "go", "2999-01-01")
+        )
+        self.assertEqual(result["board"]["blocked"][0]["owner"], "me")
 
 
 if __name__ == "__main__":

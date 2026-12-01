@@ -543,8 +543,15 @@ def _parse_baseline(data: object) -> dict:
     }
 
 
-def load_baseline(state_dir: Path) -> dict:
-    """Read the baseline; every defect (missing, unreadable, malformed, altered) is a HygieneError cause."""
+class DigestOutOfWindow(HygieneError):
+    """The bounded events read found no digest record and the file holds older lines it did not read."""
+
+
+def load_baseline(state_dir: Path, events_max_bytes: int | None = None) -> dict:
+    """Read the baseline; every defect (missing, unreadable, malformed, altered) is a HygieneError cause.
+
+    `events_max_bytes` None reads the whole events file; a number reads only that many trailing bytes.
+    """
     path = state_dir / BASELINE_NAME
     try:
         raw = path.read_bytes()
@@ -557,14 +564,20 @@ def load_baseline(state_dir: Path) -> dict:
     except ValueError as exc:
         raise HygieneError(f"baseline {path} is not valid JSON: {exc}") from exc
     parsed = _parse_baseline(data)
+    truncated = False
     try:
-        events = state.read_events(state_dir)
+        if events_max_bytes is None:
+            events = state.read_events(state_dir)
+        else:
+            events, truncated = state.read_events_tail(state_dir, events_max_bytes)
     except (OSError, UnicodeDecodeError) as exc:
         raise HygieneError(f"cannot read events to verify the baseline digest: {exc}") from exc
     recorded = None
     for event in events:
         if isinstance(event, dict) and "baseline_sha256" in event:
             recorded = event["baseline_sha256"]
+    if recorded is None and truncated:
+        raise DigestOutOfWindow("baseline digest record is not in the bounded events window")
     if recorded is None:
         raise HygieneError("baseline has no digest record in events.jsonl: accept it again")
     if recorded != hashlib.sha256(raw).hexdigest():
