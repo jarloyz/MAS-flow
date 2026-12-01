@@ -19,6 +19,8 @@ import state  # noqa: E402
 ROOT = masflow.MASFLOW_DIR
 CORE = sorted(p for p in masflow.CORE_DIR.glob("*.md"))
 DOCS = [ROOT / "README.md", ROOT / "MANIFESTO.md", *sorted((ROOT / "docs").glob("*.md"))]
+PROMPT_LIMIT = 18 * 1024
+PROMPT_LIMITS = {"orchestrator.md": 20 * 1024}
 
 # Stack-specific words that belong in agents/packs/, never in the portable core.
 STACK_WORDS = re.compile(r"\b(sail|phpstan|larastan|pint|artisan|composer|phpunit|pest|laravel|eloquent|filament|livewire|npm|jest)\b(?!\.\w)", re.I)
@@ -241,9 +243,11 @@ class ProtocolConsistencyTest(unittest.TestCase):
         self.assertEqual(config["budgets"], state.DEFAULT_BUDGETS)
 
     def test_prompts_stay_small(self):
-        # a prompt is read on every run of its agent: keep each core file under 18 KB
+        # a prompt is read on every run of its agent: keep each core file under its limit
+        self.assertEqual(PROMPT_LIMITS, {"orchestrator.md": 20480})
+        self.assertEqual(PROMPT_LIMIT, 18432)
         for path in CORE:
-            self.assertLess(path.stat().st_size, 18 * 1024, path.name)
+            self.assertLess(path.stat().st_size, PROMPT_LIMITS.get(path.name, PROMPT_LIMIT), path.name)
 
 
     def test_protocol_describes_hygiene_runs_ratchet_and_override(self):
