@@ -20,7 +20,7 @@ import state
 
 RULES = (
     "no_track", "closure_marker", "blocked_incomplete", "duplicate_id",
-    "parked_orphan", "unmerged_branch", "uncommitted_slice",
+    "parked_orphan", "unmerged_branch", "uncommitted_slice", "board_text_loss",
 )
 KNOWN_COLUMNS = ("In Progress", "Blocked", "Ready", "Inbox", "Done")
 
@@ -803,7 +803,13 @@ def snapshot_state(state_dir: Path) -> tuple[str, str | None]:
 # --------------------------------------------------------------------------- collect
 
 def collect(
-    state_dir: Path, config: dict, projects: list[tuple[str, str, Path]], story: str | None
+    state_dir: Path,
+    config: dict,
+    projects: list[tuple[str, str, Path]],
+    story: str | None,
+    *,
+    board_text: str | None = None,
+    snapshot_required: bool = True,
 ) -> tuple[dict[str, list[Finding]], list[str]]:
     """Findings of the enabled rules; whatever cannot be evaluated becomes a cause, never an exception."""
     try:
@@ -832,9 +838,12 @@ def collect(
     resolved = [(name, path) for name, _, path in projects]
     found: dict[str, list[Finding]] = {}
 
-    if any(enabled[rule] for rule in (*BOARD_RULES, "parked_orphan")):
+    if any(enabled[rule] for rule in (*BOARD_RULES, "parked_orphan", TEXT_LOSS_RULE)):
+        board_read = False
         try:
-            cards = parse_board((state_dir / "board.md").read_text(encoding="utf-8"))
+            text = board_text if board_text is not None else (state_dir / "board.md").read_text(encoding="utf-8")
+            cards = parse_board(text)
+            board_read = True
             lint = lint_board(cards)
             for rule in BOARD_RULES:
                 if enabled[rule]:
@@ -843,6 +852,19 @@ def collect(
                 found["parked_orphan"] = parked_orphans(state_dir, open_ids(cards))
         except (HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
             causes.append(f"board: {exc}")
+        if board_read and enabled[TEXT_LOSS_RULE]:
+            try:
+                current = build_snapshot(state_dir, text)
+                try:
+                    earlier = load_snapshot(state_dir)
+                except HygieneError:
+                    if snapshot_required:
+                        raise
+                    found[TEXT_LOSS_RULE] = []
+                else:
+                    found[TEXT_LOSS_RULE] = text_loss(earlier, current)
+            except (HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
+                causes.append(f"{TEXT_LOSS_RULE}: {exc}")
     if enabled["unmerged_branch"]:
         try:
             found["unmerged_branch"] = unmerged_branches(resolved, prefix, main, story)
@@ -929,6 +951,9 @@ def evaluate(
         if baseline is not None and baseline["rules"].get(rule) and not on:
             drift.append(f"rule {rule} was on when the baseline was accepted and is off now: accept again")
     if baseline is not None:
+        stale = [rule for rule in RULES if rule not in baseline["rules"]]
+        if stale:
+            drift.append(f"rule set changed since the baseline was accepted ({', '.join(stale)}): accept again")
         for name in baseline["projects"]:
             if name not in project_names:
                 drift.append(f"project {name} is in the baseline and no longer configured: accept again")
@@ -978,6 +1003,7 @@ def accept(
     mode: str = "hygiene_accept",
     agent: str = "human",
     extra: dict | None = None,
+    board_text: str | None = None,
 ) -> dict[str, int]:
     """Baseline := the current findings. Refused while anything could not be evaluated or without a reason."""
     if errors:
@@ -993,5 +1019,8 @@ def accept(
         "projects": sorted(set(project_names)), "findings": findings,
     }
     with state.locked(state_dir):
+        if rules[TEXT_LOSS_RULE] and board_text is not None:
+            digest, _ = write_snapshot(state_dir, build_snapshot(state_dir, board_text))
+            extra = {**(extra or {}), "board_snapshot_sha256": digest}
         write_baseline(state_dir, data, mode, agent, extra)
     return {rule: len(ids) for rule, ids in findings.items()}
