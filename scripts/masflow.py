@@ -639,7 +639,7 @@ OPENCODE_STANDALONE_ADAPTER = """## RUNTIME: OPENCODE
 OPENCODE_ORCHESTRATOR_ADAPTER = """## RUNTIME: OPENCODE
 
 - You are the primary OpenCode agent. Delegate with the task tool (`subagent_type` = agent name) passing the delegation payload. Ask the Human directly at every gate, in {{HUMAN_LANGUAGE}}.
-- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|archive-story|status|stats> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - You may edit only files inside `{{STATE_DIR}}/` (always pass the absolute `filePath`); the handoff front matter and Execution Log only through `{{MASFLOW_CLI}} log`.
 """
 

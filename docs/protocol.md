@@ -12,13 +12,15 @@ All state lives in the project's state directory (default `.masflow/`). It is pl
 | `slices/slice-<id>.md` | The spec of one slice (contracts, files, named tests, done-when) | architect |
 | `core_architecture.md` | Architecture contract: stack, patterns, contexts, conventions | documenter, with Human approval |
 | `product_map.md` | What the product does: areas → capabilities (`CAP-<AREA>-<NN>`), status, entry points, components, stories | documenter |
-| `board.md` | Task flow: Inbox → Ready → In Progress → Blocked → Done (WIP 1) | planner/documenter add · Human prioritizes · orchestrator starts/blocks · documenter closes |
+| `board.md` | Task flow: Inbox → Ready → In Progress → Blocked → Done (WIP 1) | planner/documenter add · Human prioritizes · orchestrator starts/blocks · documenter closes. Open cards carry `track:`; follow-up cards (`from <story>` / `after <story>`) also `cap:`; Blocked cards carry `owner:`, `next:`, `review: <date>` |
 | `repository_map.md` | Where things live, by project and area | documenter |
 | `functional_map.md` | One entry per canonical component (what does X / where is X) — prevents duplicate implementations | documenter |
 | `lessons.md` | **Active Rules** (binding, scoped by role), **Escapes** (defects no gate caught), retired rules, rejection log | documenter |
 | `history.md` | Completed stories and ADRs | documenter |
 | `events.jsonl` | One machine-readable event per result — the source of `masflow.py stats`. Writes to it and to the handoff are serialized (`.lock`), so results of parallel gates can be logged at the same time | `masflow.py` |
 | `baseline.json`, `verify_log.md`, `verify_logs/` | Known failing tests, one line per verify run, raw suite output | `masflow.py verify` |
+| `hygiene_baseline.json` | Accepted hygiene findings (ids per rule, enabled rules, project names). `hygiene` removes fixed ids; `hygiene-accept`, run by the Human, adds. Every write records its sha256 in `events.jsonl` | `masflow.py` |
+| `handoff.parked-<ID>.md`, `parked/<ID>/slice-*.md` | A story set aside on a Human decision. One without an open card is a hygiene finding | orchestrator (no command writes them) |
 | `archive/<story>/` | Handoff and slice specs of closed stories | `masflow.py archive-story` |
 
 **Single writer per region** is what makes the system stateless and safe: any agent can be re-run from scratch because the orchestrator persists every result before the next delegation. For the same reason the orchestrator session is disposable: one session per story.
@@ -86,6 +88,7 @@ No other values exist. Agent-specific detail goes in `data`.
 ## 6. Slice cycle and story close
 
 ```
+story start: masflow.py hygiene (red → needs_human, before the planner)
 git create-branch (once per story & repo) → [researcher] → executor (code + tests + self-check)
   → git commit-slice → checks (deterministic, no model)
   → guard code_audit   ONLY on high-risk slices (or every slice with gates.guard_code_audit = always)
@@ -96,7 +99,7 @@ story close, in parallel:
     guard    story_audit  (whole story diff: plan conformance, architecture across slices, AC proof)
     tester   scope story  (capability group + tests related to the changed files + acceptance commands)
   → [fix slice `fix-<n>` (not counted in the story size) → only the rejecting gates re-run, on the fix diff]
-  → git push-branch → git merge-story → documenter → archive-story
+  → git push-branch → git merge-story → documenter → archive-story (gated: hygiene)
 
 verify (daily, and before any production deploy): masflow.py verify → verify_log.md
     (the tester only analyses a red or unreadable run)
@@ -116,6 +119,12 @@ verify (daily, and before any production deploy): masflow.py verify → verify_l
 5. **Slice audit** (guard `code_audit`) — only where a mistake is expensive: slices marked high-risk.
 6. **Story close** — security, guard and tester in parallel on the whole story. The guard's **AC proof** is the independent verification: the executor wrote both code and tests, so the guard decides, per acceptance criterion, whether its test would fail if the behaviour were removed. The tester also runs the project's **acceptance** commands against the running application.
 7. **Verify** (`masflow.py verify`) — full suites daily and before a deploy, compared by test name with `baseline.json`.
+
+8. **Hygiene** (`masflow.py hygiene`) — no model. It runs twice: at story start (the orchestrator runs it before the planner; anything but `success` stops with `needs_human`) and inside `archive-story`, which also checks what the story itself leaves behind (its branch, uncommitted slice files, follow-up cards, a parked handoff). Seven rules: `no_track`, `closure_marker`, `blocked_incomplete`, `duplicate_id`, `parked_orphan`, `unmerged_branch`, `uncommitted_slice`.
+   - **Ratchet:** the baseline holds finding ids, not counts. An id that is fixed leaves the baseline on a green run; only `hygiene-accept` adds ids, so the debt can shrink but never grow silently.
+   - **Red when:** a finding is not in the baseline; the baseline digest does not match its sha256 record or has none; the board or git cannot be read; a rule was switched off, or a project removed, since the last accept. A Blocked card is never red for its age.
+   - **Config:** `gates.hygiene` switches rules on or off by name (absent = all on).
+   - **Human only:** `hygiene-accept` (after reading a `hygiene` run) and `hygiene-override --reason "<why>"` (lets a red `archive-story` through; the reason is recorded in `events.jsonl` and the Execution Log). Both need a terminal and a typed count; no flag or variable skips it.
 
 Gates are sized by what they catch. `masflow.py stats` shows runs versus rejections per gate: tune `gates.guard_code_audit` and the risk criteria from that data, not from intuition.
 
@@ -151,7 +160,7 @@ Plus the task flow (`board.md`, cards link a capability) and the record (`histor
 
 ## 10. Human gates
 
-The Human decides: the option, the track (when the orchestrator proposes it), an epic split, retry-budget exhaustion, every `needs_human`/`error` (including a merge that could not complete cleanly), accepting a test baseline, production deploys, and changes to `core_architecture.md`. Everything else runs without waiting.
+The Human decides: the option, the track (when the orchestrator proposes it), an epic split, retry-budget exhaustion, every `needs_human`/`error` (including a merge that could not complete cleanly), accepting a test baseline, accepting a hygiene baseline (after reading a `hygiene` run), overriding a red `archive-story`, production deploys, and changes to `core_architecture.md`. Everything else runs without waiting.
 
 ## 11. Measuring the flow
 
