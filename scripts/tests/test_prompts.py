@@ -108,7 +108,8 @@ class ProtocolConsistencyTest(unittest.TestCase):
                 self.assertIsNone(match, f"{path.name}:{number} names '{match.group(0) if match else ''}': move it to a pack")
 
     def test_pipeline_commands_in_prompts_exist_in_the_cli(self):
-        known = {"status", "check", "stats", "log", "git", "checks", "verify", "archive-story", "related-tests", "sync", "init"}
+        known = {"status", "check", "stats", "log", "git", "checks", "verify", "archive-story", "related-tests", "sync", "init",
+             "hygiene", "hygiene-accept", "hygiene-override"}
         git_operations = {"create-branch", "commit-slice", "rollback-slice", "push-branch", "merge-story"}
         for path in CORE:
             text = path.read_text(encoding="utf-8")

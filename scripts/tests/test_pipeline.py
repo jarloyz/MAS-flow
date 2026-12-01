@@ -2,17 +2,21 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import gitops  # noqa: E402
+import hygiene  # noqa: E402
 import masflow  # noqa: E402
 import runs  # noqa: E402
 import state  # noqa: E402
@@ -484,8 +488,8 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(report["idle_hours"], 2.0)
 
 
-class CliTest(unittest.TestCase):
-    """End-to-end through masflow.main() in a throwaway workspace."""
+class CliCase(unittest.TestCase):
+    """End-to-end through masflow.main() in a throwaway workspace (no tests of its own)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -510,6 +514,8 @@ class CliTest(unittest.TestCase):
     def handoff(self) -> str:
         return (self.root / ".masflow" / "handoff.md").read_text(encoding="utf-8")
 
+
+class CliTest(CliCase):
     def test_init_creates_a_workspace_that_passes_check(self):
         code, output = self.run_cli("check")
         self.assertEqual(code, 0, output)
@@ -806,7 +812,7 @@ esac
         self.assertEqual([p.wait() for p in procs], [0] * 12)
         handoff = (ws_root / ".masflow" / "handoff.md").read_text(encoding="utf-8")
         self.assertEqual(sum("parallel " in line for line in handoff.splitlines()), 12)
-        self.assertEqual(len(state.read_events(ws_root / ".masflow")), 13)
+        self.assertEqual(len(state.read_events(ws_root / ".masflow")), 14)
 
     def test_checks_skip_files_the_slice_deleted(self):
         ws_root = make_repo(self.root, with_origin=False)
@@ -829,9 +835,315 @@ esac
         before = (ws_root / ".masflow" / "handoff.md").read_text(encoding="utf-8")
         subprocess.run([*cli, "checks", "--no-log", "--project", "app", "--files", "README.md"], capture_output=True)
         self.assertEqual((ws_root / ".masflow" / "handoff.md").read_text(encoding="utf-8"), before)
-        self.assertEqual(len(state.read_events(ws_root / ".masflow")), 1)
+        self.assertEqual(len(state.read_events(ws_root / ".masflow")), 2)
         for name in ("executor.md", "fixer.md"):
             self.assertIn("checks --no-log", (masflow.CORE_DIR / name).read_text(encoding="utf-8"), name)
+
+
+class HygieneCliTest(CliCase):
+    """The closure gate through the CLI: `hygiene`, the Human-only commands and the gated archive."""
+
+    CARD = "- [HU-9] A card without a track"
+
+    def setUp(self):
+        super().setUp()
+        self.state_dir = self.root / ".masflow"
+        self.baseline = self.state_dir / hygiene.BASELINE_NAME
+
+    @contextlib.contextmanager
+    def typed(self, text: str):
+        with mock.patch.object(masflow, "terminal_attached", return_value=True), \
+                mock.patch.object(sys, "stdin", io.StringIO(text)):
+            yield
+
+    def events(self) -> list[dict]:
+        return state.read_events(self.state_dir)
+
+    def set_board(self, *cards: str) -> None:
+        board = (masflow.TEMPLATES_DIR / "board.md").read_text(encoding="utf-8")
+        (self.state_dir / "board.md").write_text(board.replace("## Inbox\n", "## Inbox\n" + "\n".join(cards) + "\n"), encoding="utf-8")
+
+    def set_config(self, change) -> None:
+        path = self.root / masflow.CONFIG_NAME
+        config = json.loads(path.read_text(encoding="utf-8"))
+        change(config)
+        path.write_text(json.dumps(config), encoding="utf-8")
+
+    def start_story(self) -> None:
+        code, output = self.run_cli("log", "--agent", "planner", "--status", "success", "--message", "start",
+                                    "--set", "story=HU-1", "--set", "track=standard", "--set", "status=in_progress")
+        self.assertEqual(code, 0, output)
+
+    def snapshot(self) -> tuple[bytes, int, str]:
+        return self.baseline.read_bytes(), len(self.events()), self.handoff()
+
+    def archived(self) -> bool:
+        return (self.state_dir / "archive" / "HU-1").exists()
+
+    # AC7
+    def test_hygiene_shows_every_rule_and_json_matches(self):
+        code, text = self.run_cli("hygiene")
+        self.assertEqual(code, 0, text)
+        for rule in hygiene.RULES:
+            self.assertIn(f"{rule}: on", text)
+        self.assertEqual(text.splitlines()[-1], "hygiene: green")
+        code, output = self.run_cli("hygiene", "--json")
+        envelope = json.loads(output)
+        self.assertEqual((code, envelope["status"]), (0, "success"))
+        report, _ = masflow.hygiene_gate(masflow.find_workspace(str(self.root)), None, False)
+        self.assertEqual(envelope["data"]["rows"], report.to_dict()["rows"])
+        self.assertEqual(list(envelope["data"]["rows"]), list(hygiene.RULES))
+        self.assertEqual(envelope["data"]["baseline"], str(self.baseline))
+        self.assertEqual(envelope["data"]["removed"], {})
+
+    def test_hygiene_exit_code_zero_only_when_green(self):
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+        self.set_board(self.CARD)
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 3, output)
+        self.assertIn("new HU-9", output)
+        self.assertEqual(output.splitlines()[-1], "hygiene: red")
+        self.assertEqual(json.loads(self.run_cli("hygiene", "--json")[1])["status"], "needs_human")
+        self.set_config(lambda config: config["git"].update(main_branch="no-such-branch"))
+        code, output = self.run_cli("hygiene", "--json")
+        self.assertEqual((code, json.loads(output)["status"]), (1, "error"))
+
+    # AC9
+    def test_green_run_shrinks_baseline_and_records_digest(self):
+        self.set_board(self.CARD)
+        with self.typed("1\n"):
+            self.assertEqual(self.run_cli("hygiene-accept", "--reason", "known")[0], 0)
+        self.assertEqual(json.loads(self.baseline.read_text(encoding="utf-8"))["findings"]["no_track"], ["HU-9"])
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+        self.set_board()
+        code, output = self.run_cli("hygiene", "--json")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(output)["data"]["removed"], {"no_track": ["HU-9"]})
+        self.assertEqual(json.loads(self.baseline.read_text(encoding="utf-8"))["findings"]["no_track"], [])
+        last = self.events()[-1]
+        self.assertEqual(last["mode"], "hygiene_ratchet")
+        self.assertEqual(last["baseline_sha256"], hashlib.sha256(self.baseline.read_bytes()).hexdigest())
+
+    # AC10
+    def test_hygiene_red_names_missing_baseline(self):
+        self.baseline.unlink()
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 1, output)
+        self.assertIn("error:", output)
+        self.assertIn(hygiene.BASELINE_NAME, output)
+        self.assertEqual(output.splitlines()[-1], "hygiene: red")
+
+    # AC16
+    def test_option_like_config_value_exits_1_named(self):
+        original = (self.root / masflow.CONFIG_NAME).read_text(encoding="utf-8")
+        changes = {
+            "path": lambda config: config["projects"][0].update(path="-x"),
+            "prefix": lambda config: config["git"].update(branch_prefix="-x"),
+            "main": lambda config: config["git"].update(main_branch="-x"),
+        }
+        for label, change in changes.items():
+            with self.subTest(label):
+                (self.root / masflow.CONFIG_NAME).write_text(original, encoding="utf-8")
+                self.set_config(change)
+                code, output = self.run_cli("hygiene")
+                self.assertEqual(code, 1, output)
+                self.assertIn("'-x'", output)
+
+    # AC11
+    def test_accept_without_terminal_writes_nothing(self):
+        self.set_board(self.CARD)
+        before = self.snapshot()
+        for env in ({}, {"CI": "1"}):
+            with mock.patch.dict(os.environ, env):
+                code, output = self.run_cli("hygiene-accept", "--reason", "known")
+            self.assertEqual(code, 1, output)
+            self.assertEqual(json.loads(output)["status"], "error")
+            self.assertEqual(self.snapshot(), before)
+
+    def test_accept_wrong_confirmation_or_blank_reason_refused(self):
+        self.set_board(self.CARD)
+        before = self.snapshot()
+        for typed, reason in (("5\n", "known"), ("", "known"), ("1\n", "   ")):
+            with self.subTest(typed=typed, reason=reason), self.typed(typed):
+                self.assertEqual(self.run_cli("hygiene-accept", "--reason", reason)[0], 1)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_accept_with_terminal_and_typed_count(self):
+        self.set_board(self.CARD)
+        self.assertEqual(self.run_cli("hygiene")[0], 3)
+        with self.typed("1\n"):
+            code, output = self.run_cli("hygiene-accept", "--reason", "  legacy card  ")
+        self.assertEqual(code, 0, output)
+        self.assertIn("no_track: 1", output)
+        event = self.events()[-1]
+        self.assertEqual((event["mode"], event["agent"], event["reason"]), ("hygiene_accept", "human", "legacy card"))
+        self.assertEqual(event["counts"]["no_track"], 1)
+        self.assertIn("tool_commit", event)
+        self.assertRegex(event["tool_commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(self.run_cli("hygiene")[0], 0)
+
+    def test_abbreviated_flags_refused(self):
+        self.set_board(self.CARD)
+        before = self.snapshot()
+        with self.typed("1\n"):
+            self.assertEqual(self.run_cli("hygiene-accept", "--reas", "known")[0], 2)
+            self.assertEqual(self.run_cli("hygiene-override", "--reas", "known")[0], 2)
+        self.assertEqual(self.run_cli("hygiene", "--js")[0], 2)
+        self.assertEqual(self.snapshot(), before)
+
+    # AC12
+    def test_check_fails_on_bad_hygiene_gate_config(self):
+        self.assertEqual(self.run_cli("check")[0], 0)
+        self.set_config(lambda config: config["gates"].update(hygiene={"no_such_rule": True, "no_track": "yes"}))
+        code, output = self.run_cli("check")
+        self.assertEqual(code, 1)
+        self.assertIn("config.gates.hygiene: gates.hygiene.no_such_rule", output)
+        self.assertIn("config.gates.hygiene: gates.hygiene.no_track", output)
+
+    def test_template_hygiene_gates_and_permissions(self):
+        config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(config["gates"]["hygiene"], {rule: True for rule in hygiene.RULES})
+        self.assertEqual(hygiene.config_problems(config), [])
+        permissions = config["claude_code"]["permissions"]
+        for rule in ("Bash({masflow} hygiene)", "Bash({masflow} hygiene --json)"):
+            self.assertIn(rule, permissions["allow"])
+        for rule in ("Bash(*masflow* hygiene-accept*)", "Bash(*masflow* hygiene-override*)",
+                     "Edit(/{workspace}/.masflow/hygiene_baseline.json)", "Write(/{workspace}/.masflow/hygiene_baseline.json)"):
+            self.assertIn(rule, permissions["deny"])
+
+    def test_rule_switched_off_after_accept_is_red_everywhere(self):
+        self.start_story()
+        self.set_config(lambda config: config["gates"]["hygiene"].update(no_track=False))
+        code, text = self.run_cli("hygiene")
+        self.assertEqual(code, 3, text)
+        self.assertIn("drift: rule no_track", text)
+        code, output = self.run_cli("hygiene", "--json")
+        self.assertEqual(code, 3)
+        self.assertTrue(json.loads(output)["data"]["drift"])
+        code, output = self.run_cli("archive-story")
+        self.assertEqual(code, 3, output)
+        self.assertTrue(json.loads(output)["data"]["drift"])
+        self.assertIn("archive refused", self.handoff())
+        self.assertFalse(self.archived())
+
+    # AC14
+    def test_archive_refuses_on_new_finding(self):
+        self.start_story()
+        self.set_board(self.CARD)
+        before = self.snapshot()[0]
+        code, output = self.run_cli("archive-story")
+        envelope = json.loads(output)
+        self.assertEqual((code, envelope["status"]), (3, "needs_human"))
+        self.assertEqual(envelope["data"]["new"], {"no_track": ["HU-9"]})
+        self.assertFalse(self.archived())
+        self.assertEqual(masflow.split_front_matter(self.handoff())[0]["story"], "HU-1")
+        self.assertEqual(self.handoff().count("archive refused"), 1)
+        self.assertEqual(self.baseline.read_bytes(), before)
+
+    def test_archive_refuses_on_each_leftover(self):
+        self.start_story()
+        root = self.root.resolve()
+        sh(root, "git", "checkout", "-q", "-b", "masflow/HU-1")
+        (root / "branch.txt").write_text("b\n", encoding="utf-8")
+        sh(root, "git", "add", "branch.txt")
+        sh(root, "git", "commit", "-q", "-m", "story work")
+        sh(root, "git", "checkout", "-q", "main")
+        (root / "feature.txt").write_text("dirty\n", encoding="utf-8")
+        slices = self.state_dir / "slices"
+        slices.mkdir()
+        (slices / "slice-1.md").write_text(f"# Slice 1\n\n- **Create/modify:**\n  - `{root}/feature.txt`\n", encoding="utf-8")
+        self.set_board("- [HU-9] Follow-up · track: full · from HU-1")
+        (self.state_dir / "handoff.parked-HU-1.md").write_text("parked\n", encoding="utf-8")
+        code, output = self.run_cli("archive-story")
+        self.assertEqual(code, 3, output)
+        rules = {item["rule"] for item in json.loads(output)["data"]["leftovers"]}
+        self.assertEqual(rules, {"leftover_branch", "leftover_slice_file", "leftover_card", "leftover_parked"})
+        self.assertFalse(self.archived())
+        self.assertTrue((slices / "slice-1.md").exists())
+        self.assertEqual(self.handoff().count("archive refused"), 1)
+
+    # AC15
+    def test_override_refused_without_terminal_reason_or_count(self):
+        self.start_story()
+        self.set_board(self.CARD)
+        before = self.snapshot()
+        code, output = self.run_cli("hygiene-override", "--reason", "ship it")
+        self.assertEqual(code, 1, output)
+        for typed, reason in (("1\n", "  "), ("9\n", "ship it"), ("", "ship it")):
+            with self.subTest(typed=typed, reason=reason), self.typed(typed):
+                self.assertEqual(self.run_cli("hygiene-override", "--reason", reason)[0], 1)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.archived())
+
+    def test_override_with_terminal_archives_and_records(self):
+        self.start_story()
+        self.set_board(self.CARD)
+        with self.typed("1\n"):
+            code, output = self.run_cli("hygiene-override", "--reason", "owner accepted the risk")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(self.archived())
+        self.assertEqual(masflow.split_front_matter(self.handoff())[0]["status"], "idle")
+        event = next(e for e in self.events() if e["mode"] == "hygiene_override")
+        self.assertEqual((event["agent"], event["status"], event["reason"]), ("human", "warnings", "owner accepted the risk"))
+        self.assertEqual(event["findings"], {"no_track": ["HU-9"]})
+        archived_handoff = (self.state_dir / "archive" / "HU-1" / "handoff.md").read_text(encoding="utf-8")
+        self.assertIn("hygiene override: owner accepted the risk (1 findings)", archived_handoff)
+
+    def test_archive_story_has_no_override_flag(self):
+        self.start_story()
+        self.set_board(self.CARD)
+        for flag in ("--override", "--force", "--reason"):
+            code, output = self.run_cli("archive-story", flag, "x")
+            self.assertEqual(code, 2, output)
+        self.assertFalse(self.archived())
+        self.assertNotIn("override", self.handoff())
+
+    def test_override_on_green_gate_refused(self):
+        self.start_story()
+        before = self.snapshot()
+        with self.typed("0\n"):
+            code, output = self.run_cli("hygiene-override", "--reason", "just because")
+        self.assertEqual(code, 1, output)
+        self.assertIn("green", output)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.archived())
+
+    # AC18
+    def test_hand_edited_baseline_reds_hygiene_and_archive(self):
+        self.start_story()
+        edited = json.loads(self.baseline.read_text(encoding="utf-8"))
+        edited["findings"]["no_track"].append("SNEAKED")
+        self.baseline.write_text(json.dumps(edited, indent=2) + "\n", encoding="utf-8")
+        code, output = self.run_cli("hygiene")
+        self.assertEqual(code, 1, output)
+        self.assertIn("sha256", output)
+        code, output = self.run_cli("archive-story")
+        self.assertEqual(code, 1, output)
+        self.assertEqual(json.loads(output)["status"], "error")
+        self.assertFalse(self.archived())
+
+    def test_init_seeds_empty_baseline_with_digest(self):
+        data = json.loads(self.baseline.read_text(encoding="utf-8"))
+        self.assertTrue(all(ids == [] for ids in data["findings"].values()))
+        self.assertEqual(data["reason"], "init: new workspace")
+        events = [e for e in self.events() if e.get("mode") == "hygiene_init"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual((events[0]["agent"], events[0]["story"]), ("masflow", None))
+        self.assertEqual(events[0]["baseline_sha256"], hashlib.sha256(self.baseline.read_bytes()).hexdigest())
+        before = len(self.events())
+        self.run_cli("init", "--yes")
+        self.assertEqual(len(self.events()), before)
+        second = tempfile.TemporaryDirectory()
+        self.addCleanup(second.cleanup)
+        other = make_repo(Path(second.name), with_origin=False)
+        (other / ".masflow").mkdir()
+        (other / ".masflow" / "board.md").write_text("## Inbox\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            masflow.cmd_init(other, interactive=False)
+        self.assertFalse((other / ".masflow" / hygiene.BASELINE_NAME).exists())
+
+    def test_hygiene_columns_match_board_columns(self):
+        self.assertEqual(set(hygiene.KNOWN_COLUMNS), set(masflow.BOARD_COLUMNS))
 
 
 if __name__ == "__main__":

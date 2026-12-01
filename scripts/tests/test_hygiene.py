@@ -606,6 +606,14 @@ class BaselineLoadTest(BaselineCase):
         with self.assertRaisesRegex(hygiene.HygieneError, "digest record"):
             hygiene.load_baseline(self.state)
 
+    def test_extra_can_never_override_the_digest(self) -> None:
+        self.accept(finds(no_track=["A"]), extra={"baseline_sha256": "x", "agent": "evil"})
+        recorded = [e for e in self.events() if "baseline_sha256" in e]
+        self.assertEqual(1, len(recorded))
+        self.assertEqual(hashlib.sha256(self.path.read_bytes()).hexdigest(), recorded[0]["baseline_sha256"])
+        self.assertEqual("human", recorded[0]["agent"])
+        self.assertEqual(1, hygiene.load_baseline(self.state)["version"])
+
     def test_every_write_records_its_digest(self) -> None:
         self.accept(finds(no_track=["A", "B"]), extra={"note": "n"})
         first_bytes = self.path.read_bytes()

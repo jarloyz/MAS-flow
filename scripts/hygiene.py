@@ -478,7 +478,7 @@ def write_baseline(
         "ts": state.now(), "story": None, "agent": agent, "mode": mode, "status": "success",
         "message": f"{mode}: {data.get('reason', '')}", "baseline_sha256": digest,
     }
-    state.append_event(state_dir, {**event, **(extra or {})})
+    state.append_event(state_dir, {**(extra or {}), **event})
     return digest
 
 

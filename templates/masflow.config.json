@@ -22,7 +22,16 @@
     "active_rules_kb": 8
   },
   "gates": {
-    "guard_code_audit": "risk"
+    "guard_code_audit": "risk",
+    "hygiene": {
+      "no_track": true,
+      "closure_marker": true,
+      "blocked_incomplete": true,
+      "duplicate_id": true,
+      "parked_orphan": true,
+      "unmerged_branch": true,
+      "uncommitted_slice": true
+    }
   },
   "parallel": {
     "slices": 1
@@ -69,6 +78,8 @@
         "Bash({masflow} git merge-story:*)",
         "Bash({masflow} verify:*)",
         "Bash({masflow} archive-story:*)",
+        "Bash({masflow} hygiene)",
+        "Bash({masflow} hygiene --json)",
         "Bash(git status:*)",
         "Bash(git diff:*)",
         "Bash(git log:*)",
@@ -76,6 +87,10 @@
       ],
       "deny": [
         "Bash({masflow} verify --accept-baseline:*)",
+        "Bash(*masflow* hygiene-accept*)",
+        "Bash(*masflow* hygiene-override*)",
+        "Edit(/{workspace}/.masflow/hygiene_baseline.json)",
+        "Write(/{workspace}/.masflow/hygiene_baseline.json)",
         "Bash(git push --force:*)",
         "Bash(git reset --hard:*)"
       ]
