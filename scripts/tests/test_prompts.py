@@ -261,6 +261,16 @@ class ProtocolConsistencyTest(unittest.TestCase):
         for rule in hygiene.RULES:
             self.assertIn(f"`{rule}`", protocol)
 
+    def test_protocol_pins_parked_branch_rule(self):
+        protocol = (ROOT / "docs" / "protocol.md").read_text(encoding="utf-8")
+        for needle in ("with an open card, the story's branch is not an `unmerged_branch` finding",
+                       "(reported again once the card is closed or the file is gone)",
+                       "**Parked stories:** a story is properly parked when `handoff.parked-<ID>.md` exists "
+                       "and its card is open.",
+                       "Its branch (exactly `<prefix><ID>`) is not an `unmerged_branch` finding; any other branch is, "
+                       "and so is the same branch once the card is closed or absent, or the parked handoff is gone."):
+            self.assertIn(needle, protocol)
+
     def test_shared_protocol_names_baseline_and_card_fields(self):
         shared = (masflow.CORE_DIR / "_shared.md").read_text(encoding="utf-8")
         self.assertIn("`hygiene_baseline.json`", shared)
