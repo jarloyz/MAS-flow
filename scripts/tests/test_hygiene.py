@@ -909,6 +909,17 @@ class ParkedBranchTest(BaselineCase):
         self.assertEqual(["app:masflow/P1-2"], [f.id for f in found["unmerged_branch"]])
         self.assertEqual(["ORPHAN"], [f.id for f in found["parked_orphan"]])
 
+    def test_collect_unreadable_board_gives_no_parked_exemption(self) -> None:
+        unmerged_branch(self.repo, "masflow/P1")
+        self.park("P1")
+        self.write_board(board(Inbox="- [P1] t · track: fast"))
+        (self.state / "board.md").write_bytes(b"\xff\xfe\x00")
+        found, errors = hygiene.collect(self.state, self.config, self.raw_projects, None)
+        self.assertEqual(1, len(errors))
+        self.assertTrue(errors[0].startswith("board:"))
+        self.assertEqual(["app:masflow/P1"], [f.id for f in found["unmerged_branch"]])
+        self.assertNotIn("parked_orphan", found)
+
 
 if __name__ == "__main__":
     unittest.main()
