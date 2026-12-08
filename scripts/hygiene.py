@@ -240,16 +240,28 @@ def lint_board(cards: list[Card]) -> list[Finding]:
 
 # --------------------------------------------------------------------------- filesystem and git
 
+def _parked_files(state_dir: Path) -> list[tuple[str, str]]:
+    """(id, file name) of every `handoff.parked-<ID>.md` file in the state dir."""
+    return [
+        (path.name[len(_PARKED_PREFIX):-len(".md")], path.name)
+        for path in sorted(state_dir.glob(_PARKED_PREFIX + "*.md"))
+        if path.is_file()
+    ]
+
+
+def properly_parked_ids(state_dir: Path, open_card_ids: set[str]) -> set[str]:
+    """Ids with a `handoff.parked-<ID>.md` file AND an open card (absent from the board = not open)."""
+    return {card_id for card_id, _ in _parked_files(state_dir) if card_id and card_id in open_card_ids}
+
+
 def parked_orphans(state_dir: Path, open_card_ids: set[str]) -> list[Finding]:
-    """`handoff.parked-<ID>.md` files whose <ID> is not an open card."""
-    findings: list[Finding] = []
-    for path in sorted(state_dir.glob(_PARKED_PREFIX + "*.md")):
-        if not path.is_file():
-            continue
-        card_id = path.name[len(_PARKED_PREFIX):-len(".md")]
-        if card_id not in open_card_ids:
-            findings.append(Finding("parked_orphan", card_id or path.name, path.name))
-    return findings
+    """`handoff.parked-<ID>.md` files whose <ID> is not properly parked."""
+    parked = properly_parked_ids(state_dir, open_card_ids)
+    return [
+        Finding("parked_orphan", card_id or name, name)
+        for card_id, name in _parked_files(state_dir)
+        if card_id not in parked
+    ]
 
 
 def require_safe(kind: str, value: str) -> str:
@@ -323,18 +335,26 @@ def _unmerged(projects: list[tuple[str, Path]], prefix: str, main: str) -> list[
 
 
 def unmerged_branches(
-    projects: list[tuple[str, Path]], prefix: str, main: str, skip_story: str | None = None
+    projects: list[tuple[str, Path]],
+    prefix: str,
+    main: str,
+    skip_story: str | None = None,
+    parked_ids: frozenset[str] | set[str] = frozenset(),
 ) -> list[Finding]:
     require_safe("branch prefix", prefix)
     require_safe("main branch", main)
     if skip_story is not None:
         require_safe("story", skip_story)
+    for parked_id in parked_ids:
+        require_safe("parked id", parked_id)
     _checked_projects(projects)
-    skipped = None if skip_story is None else prefix + skip_story
+    skipped = {prefix + parked_id for parked_id in parked_ids}
+    if skip_story is not None:
+        skipped.add(prefix + skip_story)
     return [
         Finding("unmerged_branch", f"{name}:{branch}", f"not merged into {main}")
         for name, branch in _unmerged(projects, prefix, main)
-        if branch != skipped
+        if branch not in skipped
     ]
 
 
@@ -879,7 +899,8 @@ def collect(
     resolved = [(name, path) for name, _, path in projects]
     found: dict[str, list[Finding]] = {}
 
-    if any(enabled[rule] for rule in (*BOARD_RULES, "parked_orphan", TEXT_LOSS_RULE)):
+    parked_ids: set[str] = set()
+    if any(enabled[rule] for rule in (*BOARD_RULES, "parked_orphan", "unmerged_branch", TEXT_LOSS_RULE)):
         board_read = False
         try:
             text = board_text if board_text is not None else (state_dir / "board.md").read_text(encoding="utf-8")
@@ -889,8 +910,10 @@ def collect(
             for rule in BOARD_RULES:
                 if enabled[rule]:
                     found[rule] = [item for item in lint if item.rule == rule]
+            card_ids = open_ids(cards)
+            parked_ids = properly_parked_ids(state_dir, card_ids)
             if enabled["parked_orphan"]:
-                found["parked_orphan"] = parked_orphans(state_dir, open_ids(cards))
+                found["parked_orphan"] = parked_orphans(state_dir, card_ids)
         except (HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
             causes.append(f"board: {exc}")
         if board_read and enabled[TEXT_LOSS_RULE]:
@@ -908,7 +931,7 @@ def collect(
                 causes.append(f"{TEXT_LOSS_RULE}: {exc}")
     if enabled["unmerged_branch"]:
         try:
-            found["unmerged_branch"] = unmerged_branches(resolved, prefix, main, story)
+            found["unmerged_branch"] = unmerged_branches(resolved, prefix, main, story, parked_ids)
         except (HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
             causes.append(f"unmerged_branch: {exc}")
     if enabled["uncommitted_slice"]:

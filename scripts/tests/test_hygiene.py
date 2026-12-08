@@ -833,5 +833,82 @@ class RenderTest(BaselineCase):
         self.assertEqual(report.to_dict()["green"], report.green)
 
 
+class ParkedBranchTest(BaselineCase):
+    def park(self, card_id: str) -> None:
+        (self.state / f"handoff.parked-{card_id}.md").write_text("x", encoding="utf-8")
+
+    def parked_ids(self, text: str) -> set[str]:
+        return hygiene.properly_parked_ids(self.state, hygiene.open_ids(hygiene.parse_board(text)))
+
+    def unmerged(self, text: str) -> list[tuple[str, str]]:
+        found = hygiene.unmerged_branches(
+            self.projects, "masflow/", "main", None, self.parked_ids(text)
+        )
+        return self.ids(found)
+
+    def test_parked_open_card_branch_is_not_listed(self) -> None:
+        unmerged_branch(self.repo, "masflow/P1")
+        self.park("P1")
+        self.assertEqual([], self.unmerged(board(Inbox="- [P1] t · track: fast")))
+
+    def test_parked_card_in_done_branch_is_listed(self) -> None:
+        unmerged_branch(self.repo, "masflow/P1")
+        self.park("P1")
+        self.assertEqual(
+            [("unmerged_branch", "app:masflow/P1")],
+            self.unmerged(board(Done="- [P1] t · track: fast")),
+        )
+
+    def test_open_card_without_parked_file_branch_is_listed(self) -> None:
+        unmerged_branch(self.repo, "masflow/P1")
+        self.assertEqual(
+            [("unmerged_branch", "app:masflow/P1")],
+            self.unmerged(board(Inbox="- [P1] t · track: fast")),
+        )
+
+    def test_exemption_is_exact_name_only(self) -> None:
+        for name in ("masflow/P1", "masflow/P1-2", "masflow/OTHER"):
+            unmerged_branch(self.repo, name)
+        self.park("P1")
+        self.assertEqual(
+            [("unmerged_branch", "app:masflow/OTHER"), ("unmerged_branch", "app:masflow/P1-2")],
+            sorted(self.unmerged(board(Inbox="- [P1] t · track: fast"))),
+        )
+
+    def test_parked_file_with_card_absent_from_board_is_listed(self) -> None:
+        unmerged_branch(self.repo, "masflow/P1")
+        self.park("P1")
+        self.assertEqual(
+            [("unmerged_branch", "app:masflow/P1")],
+            self.unmerged(board(Inbox="- [Q] t · track: fast")),
+        )
+
+    def test_properly_parked_ids_helper(self) -> None:
+        for card_id in ("OPEN", "DONE", "GONE", "A", "B", "NOFILE"):
+            if card_id != "NOFILE":
+                self.park(card_id)
+        text = board(
+            Inbox="- [OPEN] t · track: fast\n- [A + B] c · track: fast\n- [NOFILE] t · track: fast",
+            Done="- [DONE] t · track: fast",
+        )
+        self.assertEqual({"OPEN", "A", "B"}, self.parked_ids(text))
+        self.assertEqual(set(), hygiene.properly_parked_ids(self.state / "missing", {"OPEN"}))
+
+    def test_unsafe_parked_id_is_rejected(self) -> None:
+        with self.assertRaises(hygiene.HygieneError):
+            hygiene.unmerged_branches(self.projects, "masflow/", "main", None, {"-x"})
+
+    def test_collect_exempts_parked_branch_and_keeps_orphan(self) -> None:
+        unmerged_branch(self.repo, "masflow/P1")
+        unmerged_branch(self.repo, "masflow/P1-2")
+        self.park("P1")
+        self.park("ORPHAN")
+        self.write_board(board(Inbox="- [P1] t · track: fast"))
+        found, errors = hygiene.collect(self.state, self.config, self.raw_projects, None)
+        self.assertEqual([], errors)
+        self.assertEqual(["app:masflow/P1-2"], [f.id for f in found["unmerged_branch"]])
+        self.assertEqual(["ORPHAN"], [f.id for f in found["parked_orphan"]])
+
+
 if __name__ == "__main__":
     unittest.main()
