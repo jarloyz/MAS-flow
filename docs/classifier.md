@@ -1,6 +1,6 @@
 # Classifier — design
 
-Status: draft design, not built. Written 2026-12-12 from a Bajo los Titanes session (PR #9), revised the same day after two trial runs (§10) and with a card storage proposal (§11). It will be added as a note to `MASFLOW-CARD-LIFECYCLE` (mudrais board) once `MASFLOW-PLAN-PROMOTE` closes; review this draft against how PLAN-PROMOTE ended before that.
+Status: draft design, not built. Written 2026-12-12 from a Bajo los Titanes session (PR #9), revised the same day after two trial runs (§10) and with a card storage and index proposal (§11). It will be added as a note to `MASFLOW-CARD-LIFECYCLE` (mudrais board) once `MASFLOW-PLAN-PROMOTE` closes; review this draft against how PLAN-PROMOTE ended before that.
 
 Related cards (mudrais board): `MASFLOW-CARD-LIFECYCLE` covers the same problem from the closing side (one `<STORY>-FOLLOWUPS` card per story, `closes:` list, `/masflow triage`, planner backlog linking in its item 6); this design adds sizing that decides whether the architect runs, dependency ordering, footprints from the maps and batch runs. `MASFLOW-PLAN-LANES` computes a conflict graph between prepared plans (writes ∩ writes, writes ∩ reads); the footprint overlap of §6 should share that code.
 
@@ -148,14 +148,43 @@ Alternatives considered:
 
 | Option | Why not as the source of truth |
 |---|---|
-| SQLite | binary in git: no readable diff, no merge between sessions; agents need a tool to read it. Acceptable later only as a rebuildable cache. |
+| SQLite | binary in git: no readable diff, no merge between sessions. Used instead as the rebuildable index below, never committed. |
 | One JSON/JSONL file | one large file again; concurrent sessions still collide. |
 | An MCP server | another process to run, and only runtimes with MCP could use it; `masflow.py` already is the API. An MCP wrapper over the same commands can be added later. |
 | A web tracker (GitHub Projects, Linear, Jira) | network and credentials inside every agent call, rate limits, slower than a file read; some projects run their pipeline without network. Acceptable as a one-way mirror for the Human's view (e.g. `board render` → GitHub Project), never as the source of truth. |
 
 Prior art: Backlog.md (github.com/MrLesk/Backlog.md) uses the same model (one Markdown file per task in the repo, a CLI for agents, an optional MCP server and a web view); git-bug stores issues as git objects with bridges to GitHub, GitLab and Jira. Building it into `masflow.py` keeps MAS-Flow's own fields and gates and adds no npm dependency; whether Backlog.md's file format can be reused as-is is an open question.
 
-Order: card storage first, then the classifier on top of its fields; both belong with `MASFLOW-CARD-LIFECYCLE`.
+### Index: reading stays small as the board grows
+
+One file per card fixes writing, not reading: to group, the classifier would still read every open card, and that grows with the project. The rule is that **no agent reads the whole board**; it reads the new cards and, for each, a bounded set of related candidates.
+
+```
+.masflow/cards/<ID>.md      ← source of truth (git, readable, no collisions)
+        │  masflow.py board index   (rebuilt from the files; gitignored)
+        ▼
+.masflow/index.sqlite
+  cards   (id, estado, cap, fase, track, tamaño, prio, grupo, …)
+  files   (card → file or glob)                          footprints
+  edges   (card → card: after, bloquea, absorbe, miembro_de)   graph
+  groups  (group or epic as a node of its own, with a summary)
+  fts     (FTS5 full-text index of title, body and notes)
+```
+
+- **SQLite ships with Python**: no new dependency. The index is rebuilt from the card files (on demand, or when a file is newer than the index), so it never needs a merge; deleting it loses nothing.
+- **The graph is the `edges` table.** Recursive SQL queries give the dependency order, cycles and how many cards each card unblocks transitively; no graph database is needed.
+- **Groups are nodes.** Once a group exists, a new card is attached to it (`miembro_de`) instead of regrouping everything. The board is read as groups (tens), not cards (hundreds); a group's summary is what the classifier sees, not its members' text.
+
+`masflow.py board candidates <ID> [--limit 10]` returns, as JSON, the cards and groups most related to a card, scored by: same capability, overlapping files (glob match), graph neighbours, and FTS5 relevance (BM25) of its text. The classifier then works in two modes:
+
+1. **Incremental (default):** input = the new cards of Entrada + for each its candidates + the summaries of the groups those candidates belong to. Cost grows with the number of **new** cards, not the board size (mudrais: from 218 KB per read to a few KB per run).
+2. **Full re-classification (rare, e.g. a backlog cleanup):** one classifier call per capability, in parallel, each seeing only that capability's open cards and groups.
+
+Everything mechanical (footprint overlap, graph, cycles, done-not-closed detection, candidate scoring) stays in the script, which also reduces the run-to-run variance seen in §10.
+
+Access: the CLI (`board query | candidates | group`, JSON output) works in every runtime; a thin MCP wrapper over the same commands is optional. Semantic search with embeddings is deferred: it needs a model or an API, and FTS5 plus footprints may be enough.
+
+Order: card storage and index first, then the classifier on top of their fields and queries; all belong with `MASFLOW-CARD-LIFECYCLE`.
 
 ## 12. Open questions
 
