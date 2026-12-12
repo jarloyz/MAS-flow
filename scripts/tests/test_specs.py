@@ -123,6 +123,16 @@ class ProblemsTest(SpecCase):
     def test_entry_in_writes_and_reads_is_refused(self):
         found = specs.problems(self.text("project: alpha\nwrites: [a.py]\nreads: [a.py]"), self.projects)
         self.assertMentions(found, "'a.py' is in both writes and reads")
+        twin = specs.problems(self.text("project: alpha\nwrites: [a.py]\nreads: [alpha:a.py]"), self.projects)
+        self.assertMentions(twin, "'a.py' is in both writes and reads")
+        dup = specs.problems(self.text("project: alpha\nwrites: [a.py, alpha:a.py]\nreads: []"), self.projects)
+        self.assertMentions(dup, "is duplicated")
+
+    def test_block_path_with_dotdot_or_control_char_is_reported(self):
+        for raw in (f"{self.alpha}/../etc/passwd", f"{self.alpha}/a\x01.py", "/root/../etc/passwd"):
+            with self.subTest(raw=raw):
+                text = self.text().replace("- **Tests:**", f"  - `{raw}`\n- **Tests:**")
+                self.assertMentions(specs.problems(text, self.projects), "outside every", repr(raw))
 
 
 class CheckTest(SpecCase):

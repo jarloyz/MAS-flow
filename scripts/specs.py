@@ -73,27 +73,41 @@ def _duplicated_keys(text: str) -> list[str]:
     return [key for key in KEYS if seen.get(key, 0) > 1]
 
 
-def _entry_problems(key: str, entries: list[str], projects: dict[str, Path]) -> list[str]:
+def _entry_problems(project: str | None, key: str, entries: list[str], projects: dict[str, Path]) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     for entry in entries:
         owner, path = _split(entry, projects)
+        canonical = key_of(project or "", entry, projects)
         reason = path_problem(path)
         if owner is None and ":" in entry and _NAME.fullmatch(entry.partition(":")[0]) and reason is None:
             reason = f"names an unknown project {entry.partition(':')[0]!r}"
         if reason:
             found.append(f"{key} entry {entry!r} {reason}")
-        if entry in seen:
+        if canonical in seen:
             found.append(f"{key} entry {entry!r} is duplicated")
-        seen.add(entry)
+        seen.add(canonical)
     return found
+
+
+def _unsafe_block_paths(text: str) -> list[str]:
+    """Backticked absolute paths of the Create/modify block that `hygiene.spec_paths` drops (`..` segment, control char)."""
+    scope = text
+    start = text.find(hygiene._SPEC_MARKER)
+    if start >= 0:
+        scope = text[start + len(hygiene._SPEC_MARKER):]
+        following = hygiene._NEXT_TOP_BULLET.search(scope)
+        if following:
+            scope = scope[:following.start()]
+    return [raw for raw in hygiene._BACKTICKED_PATH.findall(scope)
+            if ".." in raw.split("/") or any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw)]
 
 
 def _block_keys(text: str, projects: dict[str, Path]) -> tuple[set[str], list[str]]:
     """Keys `<project>:<relative path>` of the Create/modify block, and the paths outside every root (RC9)."""
     roots = sorted(((str(root), name) for name, root in projects.items()), key=lambda item: -len(item[0]))
     keys: set[str] = set()
-    outside: list[str] = []
+    outside: list[str] = _unsafe_block_paths(text)
     for path in hygiene.spec_paths(text):
         for root, name in roots:
             prefix = root.rstrip("/") + "/"
@@ -116,8 +130,8 @@ def problems(text: str, projects: dict[str, Path]) -> list[str]:
         found.append("writes must be a non-empty inline list")
     if reads is None:
         found.append("reads must be an inline list (may be empty)")
-    found += _entry_problems("writes", writes or [], projects)
-    found += _entry_problems("reads", reads or [], projects)
+    found += _entry_problems(project, "writes", writes or [], projects)
+    found += _entry_problems(project, "reads", reads or [], projects)
     if hygiene._SPEC_MARKER not in text:
         found.append("spec has no '**Create/modify:**' block")
     block, outside = _block_keys(text, projects)
@@ -127,7 +141,10 @@ def problems(text: str, projects: dict[str, Path]) -> list[str]:
         found += [f"Create/modify path {key!r} is not in writes" for key in sorted(block - declared)]
         found += [f"writes entry {key!r} is not in the Create/modify block" for key in sorted(declared - block)]
     if writes and reads:
-        found += [f"entry {entry!r} is in both writes and reads" for entry in writes if entry in reads]
+        project_name = project or ""
+        read_keys = {key_of(project_name, entry, projects) for entry in reads}
+        found += [f"entry {entry!r} is in both writes and reads" for entry in writes
+                  if key_of(project_name, entry, projects) in read_keys]
     return found
 
 
