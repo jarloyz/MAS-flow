@@ -297,6 +297,38 @@ class RefusalTest(PlanBaseCase):
         self.assertEqual("needs_human", result["status"])
         self.assertEqual(stranger, sh(self.target, "git", "rev-parse", "HEAD"))
 
+    def project_snapshot(self, repo: Path) -> list[str]:
+        return [sh(repo, "git", "symbolic-ref", "-q", "HEAD"), sh(repo, "git", "rev-parse", "HEAD"),
+                sh(repo, "git", "status", "--porcelain", "-z"), sh(repo, "git", "ls-files", "-s")]
+
+    def test_redirected_target_gitdir_is_refused_and_project_unchanged(self) -> None:
+        self.prepare("PLAN-1")
+        self.assertEqual("success", self.run_all(["PLAN-1"])["status"])
+        self.push("newer.txt")
+        sh(self.repo, "git", "fetch", "-q", "origin", "main")
+        (self.target / ".git").write_text(f"gitdir: {self.repo / '.git'}\n", encoding="utf-8")
+        before = self.project_snapshot(self.repo)
+        events = self.events()
+        record = planlane.base_path(self.state, "PLAN-1").read_bytes()
+        result = self.run_all(["PLAN-1"], new_base=True)
+        self.assertEqual("needs_human", result["status"])
+        self.assertEqual(before, self.project_snapshot(self.repo))
+        self.assertEqual("refs/heads/main", before[0])
+        self.assertEqual(events, self.events())
+        self.assertEqual(record, planlane.base_path(self.state, "PLAN-1").read_bytes())
+
+    def test_target_gitdir_of_another_worktree_is_refused(self) -> None:
+        self.run_all()
+        other = self.root / "other-wt"
+        sh(self.repo, "git", "worktree", "add", "-q", "--detach", str(other), "HEAD")
+        other_gitdir = Path(sh(other, "git", "rev-parse", "--absolute-git-dir"))
+        self.push("newer.txt")
+        (self.target / ".git").write_text(f"gitdir: {other_gitdir}\n", encoding="utf-8")
+        before = [sh(other, "git", "rev-parse", "HEAD"), sh(other, "git", "status", "--porcelain", "-z")]
+        result = self.run_all()
+        self.assertEqual("needs_human", result["status"])
+        self.assertEqual(before, [sh(other, "git", "rev-parse", "HEAD"), sh(other, "git", "status", "--porcelain", "-z")])
+
     def test_symlinked_target_is_refused(self) -> None:
         elsewhere = self.root / "elsewhere"
         elsewhere.mkdir()

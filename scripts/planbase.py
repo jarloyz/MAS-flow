@@ -79,6 +79,43 @@ def _is_worktree_of(repo: Path, target: Path) -> bool:
     return False
 
 
+def _resolved_git_path(base: Path, text: str) -> Path:
+    path = Path(text.strip())
+    return (path if path.is_absolute() else base / path).resolve()
+
+
+def _identity_problem(repo: Path, target: Path) -> str | None:
+    """Why `target` is not the linked worktree git registered for it, or None.
+
+    The `.git` file inside `target` is writable by planning agents and decides which repository git acts on, so
+    the target must prove its own identity (only `rev-parse`) before any other git call runs inside it.
+    """
+    common = git(repo, "rev-parse", "--git-common-dir")
+    if common.returncode != 0 or not common.stdout.strip():
+        return f"cannot read the git common dir of {repo}"
+    project_common = _resolved_git_path(repo, common.stdout)
+    absolute = git(target, "rev-parse", "--absolute-git-dir")
+    if absolute.returncode != 0 or not absolute.stdout.strip():
+        return f"cannot read the git dir of {target}"
+    git_dir = _resolved_git_path(target, absolute.stdout)
+    if not git_dir.is_relative_to(project_common / "worktrees") or git_dir == project_common / "worktrees":
+        return f"{target} uses git dir {git_dir}, not a linked worktree dir under {project_common / 'worktrees'}"
+    target_common = git(target, "rev-parse", "--git-common-dir")
+    if target_common.returncode != 0 or _resolved_git_path(target, target_common.stdout) != project_common:
+        return f"{target} belongs to another repository than {repo}"
+    top = git(target, "rev-parse", "--show-toplevel")
+    if top.returncode != 0 or _resolved_git_path(target, top.stdout) != target.resolve():
+        return f"{target} is not the top level of its own git work tree"
+    backlink = git_dir / "gitdir"
+    try:
+        registered = _resolved_git_path(git_dir, backlink.read_text(encoding="utf-8"))
+    except OSError:
+        return f"{git_dir} does not name the worktree it belongs to"
+    if registered != (target / ".git").resolve():
+        return f"{git_dir} belongs to the worktree at {registered.parent}, not {target}"
+    return None
+
+
 def refresh(repo: Path, main: str, target: Path) -> dict:
     """Bring the worktree at `target` to the fetched origin/<main>. Nothing is changed when a refusal applies."""
     if not valid_main(main):
@@ -96,6 +133,9 @@ def refresh(repo: Path, main: str, target: Path) -> dict:
             return _result("needs_human", target, None, f"{target} resolves outside {container}")
         if not _is_worktree_of(repo, target):
             return _result("needs_human", target, None, f"{target} is not a worktree of {repo}")
+        mismatch = _identity_problem(repo, target)
+        if mismatch:
+            return _result("needs_human", target, None, mismatch)
         status = git(target, "status", "--porcelain")
         if status.returncode != 0 or status.stdout.strip():
             return _result("needs_human", target, worktree_sha(target), f"{target} has local changes: not cleaned")
