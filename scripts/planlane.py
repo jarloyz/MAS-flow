@@ -181,13 +181,15 @@ def new_handoff(template: str, plan_id: str, today: date | str) -> str:
 
 
 def problems(state_dir: Path, config: dict, handoff_keys: list[str], root: Path) -> list[str]:
-    """Problems of every prepared story. `root` (workspace root) is reserved for the cross-checks of the promote lane."""
-    found: list[str] = []
+    """Problems of every prepared story, plus those of the slice spec front matter (prepared and live)."""
+    import specs  # local: keeps the import graph free of cycles
+
+    found = specs.check_problems(state_dir, config, root)
     top = prepared_root(state_dir)
     if top.is_symlink():
-        return [f"prepared: {top} is a symlink"]
+        return found + [f"prepared: {top} is a symlink"]
     if not top.is_dir():
-        return []
+        return found
     for entry in sorted(top.iterdir()):
         label = f"prepared/{entry.name}: "
         if not valid_id(entry.name):
