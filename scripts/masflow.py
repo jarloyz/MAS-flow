@@ -43,9 +43,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitops  # noqa: E402
 import hygiene  # noqa: E402
+import plancheck  # noqa: E402
 import planbase  # noqa: E402
 import planlane  # noqa: E402
 import planseal  # noqa: E402
+import plansealed  # noqa: E402
 import panel  # noqa: E402
 import related_tests  # noqa: E402
 import runs  # noqa: E402
@@ -1422,6 +1424,85 @@ def cmd_plan_seal(ws: Workspace, args: argparse.Namespace) -> None:
     emit(result)
 
 
+PLAN_CHECK_STATUS = {"fresh": "success", "review": "needs_human", "stale": "needs_human", "changed": "needs_human",
+                     "error": "error"}
+
+
+def _plan_check_done(ws: Workspace, plan: str | None, result: str, message: str, **fields) -> None:
+    """Append the one plan_check event of this run (own lock: error paths) and print its envelope."""
+    event = _plan_check_event(plan, result, message, **fields)
+    with state.locked(ws.state_dir):
+        planlane.append_event(ws.state_dir, event)
+    _plan_check_emit(event)
+
+
+def _plan_check_event(plan: str | None, result: str, message: str, **fields) -> dict:
+    status = fields.pop("status", PLAN_CHECK_STATUS[result])
+    event = {"ts": state.now(), "story": plan, "plan": plan, "agent": "masflow", "mode": "plan_check",
+             "status": status, "result": result, "slices": [], "fingerprint_sha256": None, "bases": {},
+             "changed_files": {}, "review_valid": False, **fields}
+    event["message"] = "".join(char if 0x20 <= ord(char) < 0x7F else "?" for char in " ".join(message.split()))[:300]
+    return event
+
+
+def _plan_check_emit(event: dict) -> None:
+    data = {key: value for key, value in event.items() if key != "ts"}
+    emit(gitops.envelope(event["status"], f"plan-check {plansealed.echo(event['plan'])}: {event['message']}", data,
+                         event["message"]))
+
+
+def cmd_plan_check(ws: Workspace, args: argparse.Namespace) -> None:
+    """Is a sealed plan still true against origin? One event per run; the fetch runs outside the state lock."""
+    plan = args.id if planlane.valid_id(args.id) else None
+    git_config = ws.config.get("git") if isinstance(ws.config.get("git"), dict) else {}
+    main = git_config.get("main_branch", "main")
+    by = args.by
+    if plan is None:
+        _plan_check_done(ws, None, "error", f"invalid plan id {plansealed.echo(args.id)}")
+    if not planbase.valid_main(main):
+        _plan_check_done(ws, plan, "error", f"invalid main branch {plansealed.echo(main)}")
+    if args.record_review != (by is not None):
+        _plan_check_done(ws, plan, "error", "--record-review and --by are used together")
+    if by is not None and not plancheck.valid_reviewer(by):
+        _plan_check_done(ws, plan, "error", f"invalid --by {plansealed.echo(by)}")
+    projects = {p["name"]: ws.project_path(p) for p in ws.config.get("projects", [])
+                if isinstance(p, dict) and isinstance(p.get("name"), str)}
+    for repo in dict.fromkeys(projects.values()):
+        fetched, detail = planbase.fetch(repo, main)
+        if not fetched:
+            _plan_check_done(ws, plan, "error", f"fetch failed in {plansealed.echo(str(repo))}: {plansealed.echo(detail)}")
+    with state.locked(ws.state_dir):
+        events = state.read_events(ws.state_dir)
+        now = state.now()
+        with planseal.take_snapshot(ws.state_dir, plan) as snap:
+            sealed = plansealed.load(ws.state_dir, plan, projects, events, snap)
+        checked = plancheck.classify(sealed, projects, main, now, planlane.settings(ws.config)["max_age_days"])
+        digest = None if sealed.invalid else sealed.digest
+        previous = plancheck.last_check(events, plan)
+        files = checked["changed_files"]
+        review = None
+        valid = plancheck.review_valid(plancheck.recorded_review(events, plan, digest), files)
+        note = ""
+        if args.record_review:
+            shown = (previous is not None and previous.get("fingerprint_sha256") == digest
+                     and previous.get("result") == "review" and previous.get("changed_files") == files)
+            if checked["result"] != "review":
+                valid, note = False, "; nothing recorded: the result is not review"
+            elif not shown:
+                valid, note = False, "; review not recorded: run plan-check and read its changes first"
+            else:
+                review, valid, note = {"by": by, "bases": checked["bases"], "files": files}, True, "; review recorded"
+        result = checked["result"]
+        status = "warnings" if result == "review" and valid else PLAN_CHECK_STATUS[result]
+        reasons = "; ".join(checked["reasons"])
+        extra = {"review": review} if review is not None else {}
+        event = _plan_check_event(plan, result, f"{result}: {reasons}{note}", status=status, slices=checked["slices"],
+                                  fingerprint_sha256=digest, bases=checked["bases"], changed_files=files,
+                                  review_valid=valid, **extra)
+        planlane.append_event(ws.state_dir, event)
+    _plan_check_emit(event)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MAS-Flow CLI", allow_abbrev=False)
     parser.add_argument("--workspace", help="workspace root (defaults to the nearest directory with masflow.config.json)")
@@ -1452,6 +1533,12 @@ def main() -> None:
 
     seal = sub.add_parser("plan-seal", help="seal a prepared plan: write its fingerprint.json (local git reads only)")
     seal.add_argument("id", metavar="ID", help="prepared story to seal")
+
+    check_plan = sub.add_parser("plan-check", help="is a sealed plan still true against origin? (fetches, one event per run)",
+                                allow_abbrev=False)
+    check_plan.add_argument("id", metavar="ID", help="sealed prepared story to check")
+    check_plan.add_argument("--record-review", action="store_true", help="record the Human review of the changes just shown")
+    check_plan.add_argument("--by", help="who reviewed (with --record-review)")
 
     git = sub.add_parser("git", help="story branch lifecycle (never forces, never rewrites history)")
     operations = git.add_subparsers(dest="operation", required=True)
@@ -1520,7 +1607,8 @@ def main() -> None:
     with_args = {"related-tests": cmd_related_tests, "log": cmd_log, "git": cmd_git, "checks": cmd_checks,
                  "verify": cmd_verify, "stats": cmd_stats, "hygiene": cmd_hygiene,
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
-                 "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal}
+                 "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal,
+                 "plan-check": cmd_plan_check}
     if args.command in with_args:
         with_args[args.command](ws, args)
         return
