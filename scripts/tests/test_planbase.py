@@ -315,7 +315,8 @@ class RefusalTest(PlanBaseCase):
             with self.subTest(project=name), mock.patch.object(planbase, "git", side_effect=AssertionError("git called")):
                 result = self.run_all(projects=[(name, self.repo)])
                 self.assertEqual("error", result["status"])
-        for main in ("--force", "a b", "a..b", "-x", "main\n", ""):
+        for main in ("--force", "a b", "a..b", "-x", "main\n", "", "main:refs/heads/foo", "a~1", "a^", "a?", "a*",
+                     "a[b", "a\\b", "a//b", "/a", "a/"):
             with self.subTest(main=main), mock.patch.object(planbase, "git", side_effect=AssertionError("git called")):
                 self.assertEqual("error", self.run_all(main=main)["status"])
         self.assertFalse((self.state / ".main").exists())

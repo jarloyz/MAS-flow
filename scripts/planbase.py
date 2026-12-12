@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -38,9 +39,13 @@ def git(repo: Path, *args: str, timeout: int = GIT_TIMEOUT) -> subprocess.Comple
         return subprocess.CompletedProcess(command, 127, "", str(exc))
 
 
+MAIN_PATTERN = re.compile(r"[A-Za-z0-9._/-]+")
+
+
 def valid_main(main: str) -> bool:
-    return isinstance(main, str) and bool(main) and not main.startswith("-") and ".." not in main \
-        and not any(char.isspace() for char in main)
+    """A plain branch name: no refspec characters, no leading '-', no '..', no empty or edge '/' segments."""
+    return (isinstance(main, str) and MAIN_PATTERN.fullmatch(main) is not None and not main.startswith("-")
+            and ".." not in main and "//" not in main and not main.startswith("/") and not main.endswith("/"))
 
 
 def origin_sha(repo: Path, main: str) -> str | None:
