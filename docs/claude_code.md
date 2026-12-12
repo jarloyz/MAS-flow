@@ -78,7 +78,7 @@ Full suites are not the slow part (minutes); an agent reading, re-running and co
 - `slice_checks` — commands with a `{files}` placeholder (paths relative to the project), run by `masflow.py checks` on every slice. `ext`/`under` restrict which files a check receives. Without them the executor's self-check is the only slice check. A check must be green on the code as it is today: `checks` rejects on any non-zero exit, so keep pre-existing errors in the tool's own baseline (e.g. a PHPStan baseline) or every slice touching an old file is rejected. Files the slice deleted are skipped. Executors run the same command with `--no-log` in their self-check; only the orchestrator's run is recorded as the gate.
 - `acceptance` — commands that exercise the running application; the tester runs them at story close.
 - `gates.guard_code_audit` — `risk` (default: the guard audits only high-risk slices) or `always`.
-- `parallel.slices` — how many executors may run at once on slices of the same wave. Keep `1` unless the test environments tolerate concurrent runs.
+- `parallel.slices` — how many executors may run at once on slices of the same wave (`1` = sequential). Above `1` the orchestrator runs every wave as wide as the plan allows: story branch created before launch, executors launched in one message, then commit, checks and guard one slice at a time in slice order; a failed slice is retried alone. Slices sharing an exclusive resource (GPU render, paid API, output directory) never share a wave. Use it when the test environments tolerate concurrent runs.
 - `budgets` — see the [Protocol](protocol.md#3-context-budgets).
 
 Recommended permissions for the orchestrator's commands (`{masflow}` expands to `python3 <path>/masflow.py`):

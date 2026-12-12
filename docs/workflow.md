@@ -40,7 +40,7 @@ Two ideas shape the flow:
 6. **Guard** `code_audit` — only for slices marked high-risk (authorization, tenant scoping, money, destructive migrations, shared contracts, external input, concurrency). Rejections go back to the Executor.
 7. The slice is marked `closed` and the next one starts. After two failed rounds, the Human chooses between the **Fixer**, `rollback-slice`, or stopping.
 
-Slices of the same wave (no shared file, no open dependency) may run in parallel when the config allows it (`parallel.slices`).
+Slices of the same wave (no shared file, no open dependency, no shared exclusive resource) run in parallel when the config allows it (`parallel.slices`). The Architect designs for width — contract slice first, its consumers side by side — because wall-clock time is the number of waves, not of slices.
 
 **Story close.** Three gates run in parallel on the story branch of each repository touched:
 - the **Security** auditor reads the whole story diff (backdoors, changes outside the plan or to the guardrails, new dependencies, secrets, access control, injection, prompt injection);

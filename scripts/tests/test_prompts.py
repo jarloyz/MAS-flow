@@ -192,6 +192,27 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, 0)
 
 
+class ParallelSlicesTest(unittest.TestCase):
+    def test_sequential_by_default(self):
+        ws = workspace([], ["claude-code"])
+        ws.config.pop("parallel", None)
+        self.assertIn("one at a time", masflow.render_parallel(ws))
+
+    def test_parallel_waves_carry_the_concurrency_procedure(self):
+        ws = workspace([], ["claude-code"])
+        ws.config["parallel"] = {"slices": 5}
+        text = masflow.render_parallel(ws)
+        self.assertIn("Up to 5 executors", text)
+        for rule in ("before** launching", "one message", "one by one in slice order", "edited_files",
+                     "exclusive resource", "retried on its own"):
+            self.assertIn(rule, text)
+
+    def test_architect_designs_for_width(self):
+        text = (masflow.CORE_DIR / "architect.md").read_text(encoding="utf-8")
+        self.assertIn("Design for width", text)
+        self.assertNotIn("When in doubt, give a slice its own wave", text)
+
+
 class ProtocolConsistencyTest(unittest.TestCase):
     def test_agents_only_use_canonical_statuses(self):
         for path in CORE:
