@@ -42,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitops  # noqa: E402
 import hygiene  # noqa: E402
+import planlane  # noqa: E402
 import panel  # noqa: E402
 import related_tests  # noqa: E402
 import runs  # noqa: E402
@@ -764,6 +765,8 @@ def cmd_check(ws: Workspace) -> None:
     if meta.get("next_agent") and meta["next_agent"] not in agents and str(meta["next_agent"]).lower() not in ("human", "masflow"):
         problems.append(f"handoff.md next_agent '{meta['next_agent']}' is not a known agent")
     problems += state.budget_problems(ws.state_dir, ws.config)
+    problems += planlane.config_problems(ws.config)
+    problems += planlane.problems(ws.state_dir, ws.config, HANDOFF_KEYS, ws.root)
 
     drift = map_drift(ws)
     if drift:
@@ -828,15 +831,28 @@ def find_project(ws: Workspace, name: str) -> dict:
 
 def record(ws: Workspace, agent: str, status: str, message: str, *, mode: str | None = None, slice_id: str | None = None,
            slice_updates: dict | None = None, updates: dict | None = None, touch: bool = True,
-           extra: dict | None = None) -> dict:
-    """Persist one result: Execution Log line, front matter, slice table row and the event log."""
+           extra: dict | None = None, plan: str | None = None) -> dict:
+    """Persist one result: Execution Log line, front matter, slice table row and the event log.
+
+    With `plan` the result goes to the prepared handoff of that story and the live handoff is never touched."""
     with state.locked(ws.state_dir):
-        return _record(ws, agent, status, message, mode, slice_id, slice_updates, updates, touch, extra)
+        return _record(ws, agent, status, message, mode, slice_id, slice_updates, updates, touch, extra, plan)
 
 
 def _record(ws: Workspace, agent: str, status: str, message: str, mode: str | None, slice_id: str | None,
-            slice_updates: dict | None, updates: dict | None, touch: bool, extra: dict | None = None) -> dict:
-    path = ws.state("handoff.md")
+            slice_updates: dict | None, updates: dict | None, touch: bool, extra: dict | None = None,
+            plan: str | None = None) -> dict:
+    if plan is not None:
+        unsafe = planlane.unsafe_paths(ws.state_dir, plan)
+        if unsafe:
+            raise ValueError(f"prepared/{plan} holds unsafe paths: {', '.join(unsafe)}")
+        path = planlane.prepared_handoff(ws.state_dir, plan)
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            state.write_atomic(path, planlane.new_handoff(
+                (TEMPLATES_DIR / "handoff.md").read_text(encoding="utf-8"), plan, date.today().isoformat()))
+    else:
+        path = ws.state("handoff.md")
     if not path.exists():
         return {}
     text = path.read_text(encoding="utf-8")
@@ -858,6 +874,15 @@ def _record(ws: Workspace, agent: str, status: str, message: str, mode: str | No
                                                  state.budgets(ws.config)["log_line_chars"]))
     state.write_atomic(path, text)
     merged = {**meta, **changes}
+    if plan is not None:
+        event = {**(extra or {}), "plan": plan,
+                 "ts": state.now(), "story": plan, "track": merged.get("track"), "phase": merged.get("phase"),
+                 "agent": agent, "mode": mode, "status": status, "slice": slice_id,
+                 "slice_status": (slice_updates or {}).get("Status"), "message": " ".join(message.split())[:300]}
+        if mode in planlane.DIGEST_MODES:
+            event["digests"] = planlane.plan_digests(ws.state_dir, plan)
+        planlane.append_event(ws.state_dir, event)
+        return {"slice_found": slice_found, "front_matter": merged}
     state.append_event(ws.state_dir, {
         **(extra or {}),
         "ts": state.now(), "story": merged.get("story"), "track": merged.get("track"), "phase": merged.get("phase"),
@@ -882,10 +907,19 @@ def cmd_log(ws: Workspace, args: argparse.Namespace) -> None:
                      if value is not None}
     if slice_updates and args.slice is None:
         die("--slice-status/--branch/--retries need --slice")
-    if not ws.state("handoff.md").exists():
+    plan = getattr(args, "plan", None)
+    if plan is not None:
+        if not planlane.valid_id(plan):
+            die(f"--plan: invalid story id {plan!r}")
+        if "status" in updates:
+            die("--plan: `--set status=...` is refused, a prepared handoff stays `planned`")
+    elif not ws.state("handoff.md").exists():
         die(f"{ws.state('handoff.md')} not found (run init)")
-    result = record(ws, args.agent, args.status, args.message, mode=args.mode, slice_id=args.slice,
-                    slice_updates=slice_updates, updates=updates)
+    try:
+        result = record(ws, args.agent, args.status, args.message, mode=args.mode, slice_id=args.slice,
+                        slice_updates=slice_updates, updates=updates, plan=plan)
+    except ValueError as error:
+        die(str(error))
     if not result:
         die("handoff.md has no front matter (legacy format)")
     meta = result["front_matter"]
@@ -1361,6 +1395,7 @@ def main() -> None:
     log.add_argument("--branch", help="Branch cell of that slice")
     log.add_argument("--retries", help="Retries cell of that slice")
     log.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="front matter key to update (repeatable)")
+    log.add_argument("--plan", metavar="ID", help="write to the prepared handoff of this story (prepared/<ID>) instead of the live one")
 
     git = sub.add_parser("git", help="story branch lifecycle (never forces, never rewrites history)")
     operations = git.add_subparsers(dest="operation", required=True)
