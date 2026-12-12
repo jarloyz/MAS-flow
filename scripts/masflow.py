@@ -301,8 +301,21 @@ def render_parallel(ws: Workspace) -> str:
     if limit <= 1:
         return ("Slices run one at a time (`parallel.slices = 1`). Raise it in the config only when the projects' test "
                 "environments tolerate concurrent runs.")
-    return (f"Up to {limit} executors at once (`parallel.slices = {limit}`), only for slices of the same wave: every dependency "
-            "closed and no file in common. Launch them in one message; commit and check them one by one.")
+    return (f"Up to {limit} executors at once (`parallel.slices = {limit}`). Run every wave as wide as the plan allows; "
+            "never serialize a wave out of caution. Per wave:\n"
+            "  1. Precondition: every slice of the wave has its dependencies `closed`, no two of them list the same file, and no two "
+            "use one exclusive resource (a GPU render, a paid API call, the same output directory). If the plan breaks this, run the "
+            "offending slices one after another and log it; do not send the plan back.\n"
+            "  2. Create the story branch in every repo the wave touches **before** launching (create-branch is not concurrent-safe).\n"
+            "  3. Mark all of them `in_progress` with one `log` per slice, set `current_slice` to the list (`\"2,3,5\"`), then launch "
+            "every executor of the wave as `Agent` calls in **one message**, foreground. Each brief names its slice and adds: "
+            "other executors are editing other files of this repo right now; touch only your spec's files, never stage, commit, "
+            "stash, reset or checkout, and a failure in a file outside your slice is not yours (report it, do not fix it).\n"
+            "  4. When they return, process them **one by one in slice order**: commit-slice with exactly that executor's "
+            "`edited_files`, then `checks`, then guard if the policy says so, then `log` closed. A file reported by two executors "
+            "is a plan defect: stop the wave and ask the Human.\n"
+            "  5. A slice sent back (red self-check, rejected checks or guard) is retried on its own; the rest of the wave closes. "
+            "The next wave starts only when every slice of this one is `closed` (or rolled back with the Human's OK).")
 
 
 def render_roster(agents: dict[str, Agent]) -> str:
