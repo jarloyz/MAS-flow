@@ -27,6 +27,8 @@ All state lives in the project's state directory (default `.masflow/`). It is pl
 
 **Single writer per region** is what makes the system stateless and safe: any agent can be re-run from scratch because the orchestrator persists every result before the next delegation. For the same reason the orchestrator session is disposable: one session per story.
 
+Plans prepared ahead while a story is live (`prepared/<ID>/`, the read-only `.main/<repo>/` worktrees, `plan-base`, `plan-seal`) are described in [`planning-lane.md`](planning-lane.md).
+
 ## 2. Handoff front matter
 
 Machine-readable, parsed by `masflow.py status/check` and the session hook, written by `masflow.py log`:
