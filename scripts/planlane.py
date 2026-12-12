@@ -104,22 +104,29 @@ def unsafe_paths(state_dir: Path, plan_id: str) -> list[str]:
 
 # --------------------------------------------------------------------------- handoff validation (RC4)
 
-def handoff_problems(text: str, handoff_keys: list[str]) -> list[str]:
+def duplicated_keys(text: str) -> list[str]:
+    """Front matter keys written more than once, in first-seen order (no closed front matter = [])."""
     if not text.startswith("---\n") or text.find("\n---\n", 4) == -1:
-        return ["handoff has no closed front matter"]
+        return []
     end = text.find("\n---\n", 4)
     seen: dict[str, int] = {}
     for line in text[4:end].splitlines():
         if line.strip() and not line.lstrip().startswith("#") and ":" in line:
             key = line.split(":", 1)[0].strip()
             seen[key] = seen.get(key, 0) + 1
-    problems = [f"front matter key '{key}' is duplicated" for key, count in seen.items() if count > 1]
+    return [key for key, count in seen.items() if count > 1]
+
+
+def handoff_problems(text: str, handoff_keys: list[str], status: str = "planned") -> list[str]:
+    if not text.startswith("---\n") or text.find("\n---\n", 4) == -1:
+        return ["handoff has no closed front matter"]
+    problems = [f"front matter key '{key}' is duplicated" for key in duplicated_keys(text)]
     meta, body = state.split_front_matter(text)
     problems += [f"front matter missing key '{key}'" for key in handoff_keys if key not in meta]
     allowed = set(handoff_keys) | set(EXTRA_KEYS)
     problems += [f"front matter key '{key}' is not allowed" for key in meta if key not in allowed]
-    if "status" in meta and meta["status"] != "planned":
-        problems.append(f"status must be 'planned', got {meta['status']!r}")
+    if "status" in meta and meta["status"] != status:
+        problems.append(f"status must be '{status}', got {meta['status']!r}")
     if "track" in meta and meta["track"] not in TRACKS:
         problems.append(f"track must be null, fast, standard or full, got {meta['track']!r}")
     numbers = [match.group(1) for match in state.HEADING.finditer(body)]
@@ -131,6 +138,12 @@ def handoff_problems(text: str, handoff_keys: list[str]) -> list[str]:
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def identity_digest(meta: dict) -> str:
+    """The `handoff#meta` string: the identity keys of a front matter, volatile keys left out."""
+    identity = {key: meta.get(key) for key in ("story", "title", "capability", "track", "closes")}
+    return json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
 def plan_digests(state_dir: Path, plan_id: str, sections: tuple[str, ...] = ("1", "3")) -> dict[str, str]:
@@ -145,8 +158,7 @@ def plan_digests(state_dir: Path, plan_id: str, sections: tuple[str, ...] = ("1"
             digests[f"slices/{spec.name}"] = _sha(spec.read_bytes())
     base = base_path(state_dir, plan_id)
     digests["base.json"] = _sha(base.read_bytes()) if base.is_file() else "absent"
-    identity = {key: meta.get(key) for key in ("story", "title", "capability", "track", "closes")}
-    digests["handoff#meta"] = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    digests["handoff#meta"] = identity_digest(meta)
     return digests
 
 
