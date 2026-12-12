@@ -184,6 +184,25 @@ Everything mechanical (footprint overlap, graph, cycles, done-not-closed detecti
 
 Access: the CLI (`board query | candidates | group`, JSON output) works in every runtime; a thin MCP wrapper over the same commands is optional. Semantic search with embeddings is deferred: it needs a model or an API, and FTS5 plus footprints may be enough.
 
+### Prototype results (2026-12-12)
+
+A throwaway prototype (`experiments/cardproto/cards.py`, standard library only) migrated two real boards, read-only, built the index and answered `candidates`:
+
+| | Bajo los Titanes | mudrais |
+|---|---|---|
+| cards migrated / board lines lost | 34 / 0 | 191 / 0 |
+| open cards | 26 | 49 |
+| index size, build time | 88 KB, instant | 736 KB, 0.02 s |
+| one `candidates` query | 1 ms | 2 ms |
+
+Findings:
+
+1. **Structured cards give good candidates; prose-only cards do not.** With `after:`, `cap:` or a file in the text, the top results were right (BLT-25 → BLT-27, BLT-13; a new camera idea → BLT-25, BLT-13, BLT-4; a test file → BLT-28; `MASFLOW-CARD-LIFECYCLE` → the hygiene follow-ups, the gates epic, `MASFLOW-PLAN-PROMOTE`). Without them only weak signals remain. So the classifier's **first** step on a new card is to assign `cap` and `files` from the maps, and only then ask for candidates.
+2. **A shared capability is a weak signal** when a capability holds many cards (9 of 26 in CAP-WORLD-01); it must weigh less than files and graph edges.
+3. **Full-text search does not cross languages.** A Spanish idea against English mudrais cards ranked the two relevant cards 3rd and 4th, behind unrelated ones. Each workspace needs one card language, or embeddings later.
+4. **The size problem is card length as much as card count.** mudrais has 191 cards (not ~600 any more, after the backlog cleanup) at ~1.1 KB each. Cards need a short title plus fields; history goes in dated notes that queries skip unless asked.
+5. **Footprints need normalising:** test file ↔ code file (`sky_system_test` ↔ `sky_system`) and class name ↔ file (`PlayerTuning` ↔ `player_tuning.gd`); the prototype does both.
+
 Order: card storage and index first, then the classifier on top of their fields and queries; all belong with `MASFLOW-CARD-LIFECYCLE`.
 
 ## 12. Open questions
