@@ -42,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitops  # noqa: E402
 import hygiene  # noqa: E402
+import planbase  # noqa: E402
 import planlane  # noqa: E402
 import panel  # noqa: E402
 import related_tests  # noqa: E402
@@ -1369,6 +1370,20 @@ def cmd_init(root: Path, interactive: bool) -> None:
     print("\nNext: fill core_architecture.md with your stack and rules, then run `/masflow status` in Claude Code.")
 
 
+def cmd_plan_base(ws: Workspace, args: argparse.Namespace) -> None:
+    """Refresh the read-only origin/main worktrees planning reads and record the planning base of --plan ids."""
+    configured = [p for p in ws.config.get("projects", []) if isinstance(p, dict)]
+    if args.project and not any(p.get("name") == args.project for p in configured):
+        refuse(f"unknown project '{args.project}' (known: {', '.join(str(p.get('name')) for p in configured)})")
+    chosen = [p for p in configured if not args.project or p.get("name") == args.project]
+    repos: dict[Path, str] = {}
+    for project in chosen:
+        repos.setdefault(ws.project_path(project), project.get("name"))
+    git_config = ws.config.get("git") if isinstance(ws.config.get("git"), dict) else {}
+    emit(planbase.refresh_all(ws.state_dir, [(name, path) for path, name in repos.items()],
+                              git_config.get("main_branch", "main"), list(args.plan), args.new_base))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MAS-Flow CLI", allow_abbrev=False)
     parser.add_argument("--workspace", help="workspace root (defaults to the nearest directory with masflow.config.json)")
@@ -1436,6 +1451,12 @@ def main() -> None:
                                      allow_abbrev=False)
     override_parser.add_argument("--reason", required=True, help="why the story is archived despite the findings")
 
+    plan_base = sub.add_parser("plan-base", help="refresh the read-only origin/main worktrees and record the planning base",
+                               allow_abbrev=False)
+    plan_base.add_argument("--project", help="only this project (default: every configured repository)")
+    plan_base.add_argument("--plan", action="append", default=[], metavar="ID", help="prepared story to record a base for (repeatable)")
+    plan_base.add_argument("--new-base", action="store_true", help="replace an existing base.json")
+
     sub.add_parser("archive-story", help="move handoff + slices to archive/<story>/ and reset the handoff (hygiene-gated)")
 
     stats_parser = sub.add_parser("stats", help="lead time per story, gate yield, agent time, budgets")
@@ -1458,7 +1479,7 @@ def main() -> None:
     with_args = {"related-tests": cmd_related_tests, "log": cmd_log, "git": cmd_git, "checks": cmd_checks,
                  "verify": cmd_verify, "stats": cmd_stats, "hygiene": cmd_hygiene,
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
-                 "panel": cmd_panel}
+                 "panel": cmd_panel, "plan-base": cmd_plan_base}
     if args.command in with_args:
         with_args[args.command](ws, args)
         return
