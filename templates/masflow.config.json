@@ -85,6 +85,8 @@
         "Bash({masflow} archive-story:*)",
         "Bash({masflow} hygiene)",
         "Bash({masflow} hygiene --json)",
+        "Bash({masflow} plan-base:*)",
+        "Bash({masflow} plan-seal:*)",
         "Bash(git status:*)",
         "Bash(git diff:*)",
         "Bash(git log:*)",
@@ -98,6 +100,10 @@
         "Write(/{workspace}/.masflow/hygiene_baseline.json)",
         "Edit(/{workspace}/.masflow/board_snapshot.json)",
         "Write(/{workspace}/.masflow/board_snapshot.json)",
+        "Edit(/{workspace}/.masflow/prepared/*/base.json)",
+        "Edit(/{workspace}/.masflow/prepared/*/fingerprint.json)",
+        "Write(/{workspace}/.masflow/prepared/*/base.json)",
+        "Write(/{workspace}/.masflow/prepared/*/fingerprint.json)",
         "Bash(git push --force:*)",
         "Bash(git reset --hard:*)"
       ]
