@@ -1,6 +1,6 @@
 # Classifier — design
 
-Status: draft design, not built. Written 2026-12-12 from a Bajo los Titanes session (PR #9), revised the same day after a trial run (§10). It will be added as a note to `MASFLOW-CARD-LIFECYCLE` (mudrais board) once `MASFLOW-PLAN-PROMOTE` closes; review this draft against how PLAN-PROMOTE ended before that.
+Status: draft design, not built. Written 2026-12-12 from a Bajo los Titanes session (PR #9), revised the same day after two trial runs (§10) and with a card storage proposal (§11). It will be added as a note to `MASFLOW-CARD-LIFECYCLE` (mudrais board) once `MASFLOW-PLAN-PROMOTE` closes; review this draft against how PLAN-PROMOTE ended before that.
 
 Related cards (mudrais board): `MASFLOW-CARD-LIFECYCLE` covers the same problem from the closing side (one `<STORY>-FOLLOWUPS` card per story, `closes:` list, `/masflow triage`, planner backlog linking in its item 6); this design adds sizing that decides whether the architect runs, dependency ordering, footprints from the maps and batch runs. `MASFLOW-PLAN-LANES` computes a conflict graph between prepared plans (writes ∩ writes, writes ∩ reads); the footprint overlap of §6 should share that code.
 
@@ -133,7 +133,31 @@ A second run with the revised design (same day) confirmed both fixes: no group s
 
 Acceptance for the built version: on the same board, the Human sessions, the close of BLT-32, the merges (BLT-14 and BLT-30 into BLT-3c, BLT-34 into BLT-19), the conditional cards (BLT-17, IDEA-36) and the debt (BLT-31; BLT-23 pulled into BLT-21) match; no group spans two phases; data-only cross-context groups come out M; two runs give the same groups and order.
 
-## 11. Open questions
+## 11. Card storage (prerequisite)
+
+The classifier needs fields, not prose, and the single `board.md` does not scale: in mudrais it is 218 KB (about 600 cards) plus 710 files in `board_archive/`; every agent that reads it pays that size, a text edit can lose content (hence the snapshot and the `board_text_loss` hygiene rule), and two sessions that write it at once overwrite each other.
+
+Proposal:
+
+- **One file per card:** `.masflow/cards/<ID>.md`. YAML front matter holds the fields (`id`, `title`, `estado`, `cap`, `track`, `fase`, `grupo`, `tamaño`, `prio`, `after`, `bloquea`, `files`, `espera`, `sev`, `toca`, `owner`, `clasificado`); the body holds the description and dated notes, append-only.
+- **Agents never edit card text.** Every change goes through `masflow.py board add | note | move | close | set | query`. Text cannot be lost by construction; archiving is moving the file to `cards/archive/`; `closes:` and the story close become `board close <ID> --evidence`.
+- **`board.md` becomes a generated view** (`masflow.py board render`) for the Human, committed so it reads well on GitHub. Agents query only what they need (`board query --cap CAP-WORLD-01 --estado open --fields id,title,files`) instead of loading the whole board.
+- **Migration:** a one-time `board migrate` splits `board.md` and folds each `board_archive/<ID>.md` into the card's history; `hygiene` checks that every old line is contained in some card.
+
+Alternatives considered:
+
+| Option | Why not as the source of truth |
+|---|---|
+| SQLite | binary in git: no readable diff, no merge between sessions; agents need a tool to read it. Acceptable later only as a rebuildable cache. |
+| One JSON/JSONL file | one large file again; concurrent sessions still collide. |
+| An MCP server | another process to run, and only runtimes with MCP could use it; `masflow.py` already is the API. An MCP wrapper over the same commands can be added later. |
+| A web tracker (GitHub Projects, Linear, Jira) | network and credentials inside every agent call, rate limits, slower than a file read; some projects run their pipeline without network. Acceptable as a one-way mirror for the Human's view (e.g. `board render` → GitHub Project), never as the source of truth. |
+
+Prior art: Backlog.md (github.com/MrLesk/Backlog.md) uses the same model (one Markdown file per task in the repo, a CLI for agents, an optional MCP server and a web view); git-bug stores issues as git objects with bridges to GitHub, GitLab and Jira. Building it into `masflow.py` keeps MAS-Flow's own fields and gates and adds no npm dependency; whether Backlog.md's file format can be reused as-is is an open question.
+
+Order: card storage first, then the classifier on top of its fields; both belong with `MASFLOW-CARD-LIFECYCLE`.
+
+## 12. Open questions
 
 - How it splits with `MASFLOW-CARD-LIFECYCLE`: one epic with both, or the classifier as a later story of that epic.
 - Where the debt list lives if a capability is not mapped yet (`NEW-...`).
