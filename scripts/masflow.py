@@ -31,6 +31,7 @@ specialization. A project agent with the same name as a core/pack agent replaces
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shlex
@@ -44,6 +45,7 @@ import gitops  # noqa: E402
 import hygiene  # noqa: E402
 import planbase  # noqa: E402
 import planlane  # noqa: E402
+import planseal  # noqa: E402
 import panel  # noqa: E402
 import related_tests  # noqa: E402
 import runs  # noqa: E402
@@ -1384,6 +1386,41 @@ def cmd_plan_base(ws: Workspace, args: argparse.Namespace) -> None:
                               git_config.get("main_branch", "main"), list(args.plan), args.new_base))
 
 
+def cmd_plan_seal(ws: Workspace, args: argparse.Namespace) -> None:
+    """Seal a prepared plan: write fingerprint.json and record the seal. Local reads only, one state lock."""
+    plan_id = args.id
+    if not planlane.valid_id(plan_id):
+        refuse(f"invalid plan id {plan_id!r}")
+    projects = {p["name"]: ws.project_path(p) for p in ws.config.get("projects", [])
+                if isinstance(p, dict) and isinstance(p.get("name"), str)}
+    git_config = ws.config.get("git") if isinstance(ws.config.get("git"), dict) else {}
+    main = git_config.get("main_branch", "main")
+    with state.locked(ws.state_dir):
+        events = state.read_events(ws.state_dir)
+        with planseal.take_snapshot(ws.state_dir, plan_id) as snap:
+            problems = planseal.seal_problems(ws.state_dir, plan_id, projects, main, HANDOFF_KEYS, ws.config, events,
+                                              snap=snap)
+            fingerprint: dict = {}
+            if not problems:
+                try:
+                    fingerprint = planseal.build_fingerprint(ws.state_dir, plan_id, projects, main, state.now(), snap=snap)
+                except ValueError as exc:
+                    problems = [str(exc)]
+        if problems:
+            result = gitops.envelope("rejected", f"plan {plan_id} not sealed: {len(problems)} problem(s)",
+                                     {"plan": plan_id, "problems": problems})
+        else:
+            text = planseal.fingerprint_text(fingerprint)
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            state.write_atomic(planlane.fingerprint_path(ws.state_dir, plan_id), text)
+            message = f"sealed {plan_id}: fingerprint {digest[:12]}, {len(fingerprint['files'])} files"
+            _record(ws, "masflow", "success", message, "plan_seal", None, None, None, True,
+                    {"fingerprint_sha256": digest}, plan_id)
+            result = gitops.envelope("success", message, {"plan": plan_id, "fingerprint_sha256": digest,
+                                                          "files": len(fingerprint["files"])}, message)
+    emit(result)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MAS-Flow CLI", allow_abbrev=False)
     parser.add_argument("--workspace", help="workspace root (defaults to the nearest directory with masflow.config.json)")
@@ -1411,6 +1448,9 @@ def main() -> None:
     log.add_argument("--retries", help="Retries cell of that slice")
     log.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="front matter key to update (repeatable)")
     log.add_argument("--plan", metavar="ID", help="write to the prepared handoff of this story (prepared/<ID>) instead of the live one")
+
+    seal = sub.add_parser("plan-seal", help="seal a prepared plan: write its fingerprint.json (local git reads only)")
+    seal.add_argument("id", metavar="ID", help="prepared story to seal")
 
     git = sub.add_parser("git", help="story branch lifecycle (never forces, never rewrites history)")
     operations = git.add_subparsers(dest="operation", required=True)
@@ -1479,7 +1519,7 @@ def main() -> None:
     with_args = {"related-tests": cmd_related_tests, "log": cmd_log, "git": cmd_git, "checks": cmd_checks,
                  "verify": cmd_verify, "stats": cmd_stats, "hygiene": cmd_hygiene,
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
-                 "panel": cmd_panel, "plan-base": cmd_plan_base}
+                 "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal}
     if args.command in with_args:
         with_args[args.command](ws, args)
         return
