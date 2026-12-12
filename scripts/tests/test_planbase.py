@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -358,6 +359,40 @@ class RefusalTest(PlanBaseCase):
             self.run_all()
         self.assertEqual(before, self.project_snapshot(self.repo))
         self.assertEqual("refs/heads/main", before[0])
+
+    def test_target_dir_swapped_during_fetch_leaves_victim_unchanged(self) -> None:
+        self.run_all()
+        self.push("newer.txt")
+        real_fetch = planbase.fetch
+
+        def swapping(repo, main):
+            result = real_fetch(repo, main)
+            self.target.rename(self.state / ".main" / "moved")
+            self.target.symlink_to(self.repo)
+            return result
+
+        before = self.project_snapshot(self.repo)
+        files = sorted(p.name for p in self.repo.iterdir())
+        readme = (self.repo / "README.md").read_bytes()
+        with mock.patch.object(planbase, "fetch", swapping):
+            result = self.run_all()
+        self.assertEqual("needs_human", result["status"])
+        self.assertEqual(before, self.project_snapshot(self.repo))
+        self.assertEqual("refs/heads/main", before[0])
+        self.assertEqual(files, sorted(p.name for p in self.repo.iterdir()))
+        self.assertEqual(readme, (self.repo / "README.md").read_bytes())
+
+    def test_target_git_directory_is_refused(self) -> None:
+        self.run_all()
+        self.push("newer.txt")
+        gitdir = Path(sh(self.target, "git", "rev-parse", "--absolute-git-dir"))
+        (self.target / ".git").unlink()
+        shutil.copytree(gitdir, self.target / ".git")
+        (self.target / ".git" / "commondir").write_text(f"{self.repo / '.git'}\n", encoding="utf-8")
+        before = self.project_snapshot(self.repo)
+        result = self.run_all()
+        self.assertEqual("needs_human", result["status"])
+        self.assertEqual(before, self.project_snapshot(self.repo))
 
     def test_symlinked_target_is_refused(self) -> None:
         elsewhere = self.root / "elsewhere"

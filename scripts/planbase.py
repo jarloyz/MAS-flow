@@ -129,6 +129,15 @@ def _identity_problem(repo: Path, target: Path) -> tuple[str | None, Path | None
     return None, git_dir
 
 
+def _file_key(path: Path) -> tuple[int, int] | None:
+    """(st_dev, st_ino) of the path itself (never of a symlink target), None when it cannot be read."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
 def refresh(repo: Path, main: str, target: Path) -> dict:
     """Bring the worktree at `target` to the fetched origin/<main>. Nothing is changed when a refusal applies."""
     if not valid_main(main):
@@ -141,29 +150,34 @@ def refresh(repo: Path, main: str, target: Path) -> dict:
     if container.is_symlink() or target.is_symlink():
         return _result("needs_human", target, None, f"{container} or {target} is a symlink")
     exists = target.exists()
+    work = target.resolve() if exists else target
     git_dir: Path | None = None
+    seen: tuple[int, int] | None = None
     if exists:
-        if not target.resolve().is_relative_to(container.resolve()):
+        if not work.is_relative_to(container.resolve()):
             return _result("needs_human", target, None, f"{target} resolves outside {container}")
-        if not _is_worktree_of(repo, target):
+        if not _is_worktree_of(repo, work):
             return _result("needs_human", target, None, f"{target} is not a worktree of {repo}")
-        mismatch, git_dir = _identity_problem(repo, target)
-        if mismatch or git_dir is None:
+        seen = _file_key(work)
+        mismatch, git_dir = _identity_problem(repo, work)
+        if mismatch or git_dir is None or seen is None:
             return _result("needs_human", target, None, mismatch or f"{target} has no verified git dir")
-        status = git(target, *held(git_dir, target.resolve()), "status", "--porcelain")
+        status = git(work, *held(git_dir, work), "status", "--porcelain")
         if status.returncode != 0 or status.stdout.strip():
-            return _result("needs_human", target, worktree_sha(target, git_dir), f"{target} has local changes: not cleaned")
+            return _result("needs_human", target, worktree_sha(work, git_dir), f"{target} has local changes: not cleaned")
     ok, output = fetch(repo, main)
     if not ok:
-        return _result("error", target, worktree_sha(target, git_dir) if exists else None, f"fetch of origin/{main} failed: {output}")
+        return _result("error", target, worktree_sha(work, git_dir) if exists else None, f"fetch of origin/{main} failed: {output}")
     sha = origin_sha(repo, main)
     if sha is None:
-        return _result("error", target, worktree_sha(target, git_dir) if exists else None, f"origin/{main} not found after fetch")
+        return _result("error", target, worktree_sha(work, git_dir) if exists else None, f"origin/{main} not found after fetch")
     if exists:
-        if worktree_sha(target, git_dir) != sha:
-            proc = git(target, *held(git_dir, target.resolve()), "checkout", "--detach", sha)
+        if work.is_symlink() or _file_key(work) != seen:
+            return _result("needs_human", target, None, f"{target} was replaced while origin was being fetched")
+        if worktree_sha(work, git_dir) != sha:
+            proc = git(work, *held(git_dir, work), "checkout", "--detach", sha)
             if proc.returncode != 0:
-                return _result("error", target, worktree_sha(target, git_dir), f"checkout failed: {gitops.out(proc)}")
+                return _result("error", target, worktree_sha(work, git_dir), f"checkout failed: {gitops.out(proc)}")
     else:
         container.mkdir(parents=True, exist_ok=True)
         if container.is_symlink():
@@ -171,7 +185,7 @@ def refresh(repo: Path, main: str, target: Path) -> dict:
         proc = git(repo, "worktree", "add", "--detach", str(target), sha)
         if proc.returncode != 0:
             return _result("error", target, None, f"worktree add failed: {gitops.out(proc)}")
-    actual = worktree_sha(target, git_dir)
+    actual = worktree_sha(work, git_dir)
     if actual != sha:
         return _result("error", target, actual, f"worktree is at {actual}, expected {sha}")
     return _result("success", target, sha, f"worktree at origin/{main}")
