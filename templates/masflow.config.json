@@ -34,6 +34,10 @@
       "board_text_loss": true
     }
   },
+  "planning": {
+    "ahead": 3,
+    "max_age_days": 5
+  },
   "parallel": {
     "slices": 1
   },

@@ -196,6 +196,7 @@ INVENTORY: tuple[Item, ...] = (
     ("slash-status", "slash_command", 7, ("- **`status`** — report story, capability, track, phase, status, slices (closed/total)",)),
     ("slash-status-do-not-delegate", "slash_command", 7, ("Do not delegate",)),
     ("slash-control", "slash_command", 7, ("- **`control`** — show",)),
+    ("slash-plan", "slash_command", 7, ("- **`plan <card> [<card>…]`** — planning lane", "a story may be live", "It never touches the live handoff, the live slices, the board or a repo")),
     ("slash-verify", "slash_command", 7, ("- **`verify`** — run the Verify procedure (section 3)",)),
     ("slash-verify-idle-or-between-slices", "slash_command", 7, ("Allowed while a story is idle or between slices",)),
     ("slash-stats", "slash_command", 7, ("- **`stats`** — run", "lead time per story, runs vs rejections per gate")),
@@ -237,7 +238,7 @@ FLOORS: dict[str, int] = {
     "mode": 4,
     "cli_command": 15,
     "persist": 6,
-    "slash_command": 11,
+    "slash_command": 12,
     "control": 6,
     "roster": 3,
     "anti_pattern": 11,
@@ -254,14 +255,14 @@ GUARD_WORD_FLOORS: dict[int, dict[str, int]] = {
     4: {"only": 1, "Stop": 2, "needs_human": 2, "Human": 4},
     5: {"not": 2, "only": 4, "Human": 1},
     6: {"never": 1, "not": 1, "only": 1, "Human": 4},
-    7: {"never": 3, "Never": 1, "not": 2, "only": 4, "needs_human": 1, "Human": 5},
+    7: {"never": 4, "Never": 1, "not": 2, "only": 4, "needs_human": 1, "Human": 5},
     8: {"only": 1},
     9: {"needs_human": 1, "Human": 1},
 }
 
 PLACEHOLDERS = {
     "MASFLOW_CLI", "HUMAN_LANGUAGE", "SLICES_DIR", "BOARD", "MAIN_BRANCH", "BRANCH_PREFIX",
-    "GUARD_POLICY", "PARALLEL_SLICES", "WORKSPACE", "STATE_DIR", "AGENT_ROSTER",
+    "GUARD_POLICY", "PARALLEL_SLICES", "WORKSPACE", "STATE_DIR", "AGENT_ROSTER", "PLANNING_LANE",
 }
 
 
@@ -475,6 +476,33 @@ class InventoryTest(unittest.TestCase):
 
     def test_placeholders_are_unchanged(self) -> None:
         self.assertEqual(set(PLACEHOLDER.findall(self.source)), PLACEHOLDERS)
+
+    def test_planning_lane_procedure_is_its_own_file(self) -> None:
+        doc_path = masflow.MASFLOW_DIR / "docs" / "planning-lane.md"
+        doc = doc_path.read_text(encoding="utf-8")
+        self.assertNotIn("{{", doc)
+        for needle in (
+            "ONE question", "ONE message", "plan-base", "plan-seal", "log --plan", "### Threat-model required controls",
+            "verify at promote", "byte-identical", "Human gate, never a retry", "at most 2 revisions",
+            "never a log without --plan", "never to the board", "MASFLOW-PLAN-PROMOTE",
+        ):
+            self.assertIn(needle, doc, needle)
+        commands = set(re.findall(r"masflow\.py ([a-z][a-z-]*)", doc))
+        self.assertEqual(commands, {"log", "plan-base", "plan-seal"})
+        parser_commands = set(re.findall(r'add_parser\("([a-z-]+)"', (Path(masflow.__file__)).read_text(encoding="utf-8")))
+        self.assertLessEqual(commands, parser_commands)
+        self.assertNotIn("plan-seal", self.source)
+        self.assertNotIn("ONE question", self.source)
+        with tempfile.TemporaryDirectory() as tmp:
+            config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
+            ws = masflow.Workspace(Path(tmp), config)
+            values = masflow.placeholder_values(ws, masflow.resolve_agents(ws))
+        self.assertEqual(Path(values["PLANNING_LANE"]), doc_path)
+        skill = self._generate_skill()
+        hint = next(line for line in skill.split("\n---\n", 1)[0].splitlines() if line.startswith("argument-hint:"))
+        self.assertIn("plan <card>", hint)
+        protocol = (masflow.MASFLOW_DIR / "docs" / "protocol.md").read_text(encoding="utf-8")
+        self.assertIn("planning-lane.md", protocol)
 
     def test_generated_skill_states_every_item(self) -> None:
         skill_units = [unit for found in units(self._generate_skill()).values() for unit in found]

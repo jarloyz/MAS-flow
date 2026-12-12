@@ -21,6 +21,7 @@ Read §3 and every slice spec. Reject the plan if any of these fail:
 - Slice rules: ≤ 3-4 files, one project, one bounded context, one layer, forward-only dependencies; waves contain only slices with no shared file and no open dependency.
 - **Risk marks are honest:** every slice touching authentication/authorization, tenant or owner scoping, money or quotas, a destructive migration, a contract other contexts consume, external input parsing, concurrency over shared state, or removing behaviour is `Risk: high`.
 - **Budgets:** the story fits the slice budget and each spec fits its size budget. A spec that contains method bodies or full classes is writing code — reject it (`PLAN:spec-is-code`).
+- **Spec front matter:** every spec starts with `project`, `writes`, `reads`; `writes` equals its Create/modify files; no two slices of one wave share a `writes` path. A missing key, an abbreviated path or a mismatch is `critical`, rule id `PLAN:spec-front-matter`.
 - Design respects `core_architecture.md` (layers, patterns, context communication via contracts/events).
 - No unjustified duplication of components in `{{FUNCTIONAL_MAP}}`.
 - Security surface identified (authz, validation, secrets, PII) with a slice that handles it.

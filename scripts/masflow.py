@@ -31,6 +31,7 @@ specialization. A project agent with the same name as a core/pack agent replaces
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shlex
@@ -42,6 +43,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitops  # noqa: E402
 import hygiene  # noqa: E402
+import planbase  # noqa: E402
+import planlane  # noqa: E402
+import planseal  # noqa: E402
 import panel  # noqa: E402
 import related_tests  # noqa: E402
 import runs  # noqa: E402
@@ -356,6 +360,7 @@ def placeholder_values(ws: Workspace, agents: dict[str, Agent]) -> dict[str, str
         "LESSONS": str(ws.state("lessons.md")),
         "PRODUCT_MAP": str(ws.state("product_map.md")),
         "BOARD": str(ws.state("board.md")),
+        "PLANNING_LANE": str(MASFLOW_DIR / "docs" / "planning-lane.md"),
         "PROJECT_NAME": ws.config.get("project_name", ws.root.name),
         "HUMAN_LANGUAGE": ws.config.get("human_language", "English"),
         "BRANCH_PREFIX": git.get("branch_prefix", "masflow/"),
@@ -422,7 +427,7 @@ CLAUDE_ORCHESTRATOR_ADAPTER = """## RUNTIME: CLAUDE CODE
 You are the **main Claude Code session** running the `/masflow` skill. Invocation arguments: `$ARGUMENTS`
 
 - **Delegate** with the `Agent` tool: `subagent_type` = agent name from the roster; `prompt` = the delegation payload (section 5) as JSON plus one sentence of instruction. Subagents have no memory of this conversation.
-- **Mechanical steps** run with the `Bash` tool, one command per call, from `{{WORKSPACE}}`: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- **Mechanical steps** run with the `Bash` tool, one command per call, from `{{WORKSPACE}}`: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel|plan-base|plan-seal> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - Run dependent steps in the **foreground** (`run_in_background: false`). Launch the steps the pipeline marks as parallel (plan gates, story-close gates, `survey` per area, slices of one wave) as several `Agent` calls in **one message**.
 - **Per-mode models** (from `mode_models` in the config; the `model` parameter of the Agent call overrides the agent's own model for that call only):
 {{MODE_MODELS}}
@@ -478,8 +483,8 @@ def generate_claude(ws: Workspace, agents: dict[str, Agent], values: dict[str, s
         if agent.is_orchestrator:
             header = (
                 "---\nname: masflow\n"
-                f"description: {yaml_quote('MAS-Flow orchestrator. /masflow <goal|card> starts a story, /masflow next runs the next pipeline step from handoff.md, /masflow status and /masflow board show state, /masflow control runs control mode (panel, what is next, queue upkeep; never runs a story), /masflow map [project|area] maps the product, /masflow verify runs the daily full suites, /masflow stats shows where the time goes. Delegates every task to MAS-Flow subagents; never writes code.')}\n"
-                'argument-hint: "<goal|card> | next | status | board | control | map [scope] | verify | stats"\n---\n\n'
+                f"description: {yaml_quote('MAS-Flow orchestrator. /masflow <goal|card> starts a story, /masflow next runs the next pipeline step from handoff.md, /masflow status and /masflow board show state, /masflow control runs control mode (panel, what is next, queue upkeep; never runs a story), /masflow map [project|area] maps the product, /masflow plan <card>… prepares sealed plans for open cards while a story is live, /masflow verify runs the daily full suites, /masflow stats shows where the time goes. Delegates every task to MAS-Flow subagents; never writes code.')}\n"
+                'argument-hint: "<goal|card> | next | status | board | control | map [scope] | verify | stats | plan <card>…"\n---\n\n'
                 f"<!-- {GENERATED_MARK} — edit MAS-Flow/agents or {CONFIG_NAME}, then run `masflow.py sync` -->\n\n"
             )
             content = header + full_prompt(agent, values, CLAUDE_ORCHESTRATOR_ADAPTER)
@@ -594,10 +599,10 @@ def write_claude_memory(ws: Workspace, agents: dict[str, Agent]) -> list[str]:
 
 This workspace runs the **MAS-Flow** pipeline (methodology in `{MASFLOW_DIR.relative_to(ws.root) if MASFLOW_DIR.is_relative_to(ws.root) else MASFLOW_DIR}/`).
 
-- `/masflow <goal|card>` starts a story (planner → options → you choose), `/masflow next` runs the next step, `/masflow status` / `/masflow board` show the state, `/masflow control` runs control mode, `/masflow map [project|area]` maps the product (run it first on a new workspace).
+- `/masflow <goal|card>` starts a story (planner → options → you choose), `/masflow next` runs the next step, `/masflow status` / `/masflow board` show the state, `/masflow control` runs control mode, `/masflow map [project|area]` maps the product (run it first on a new workspace), `/masflow plan <card>…` prepares sealed plans for open cards while a story is live.
 - While running `/masflow`, the main session is the **orchestrator**: it delegates to the subagents below and edits only `{state}/` files.
 - Pipeline state: `{state}/handoff.md` (YAML front matter) and one spec per slice in `{state}/slices/`. Task flow: `{state}/board.md`. What the product does: `{state}/product_map.md` (capabilities `CAP-...`, every story links one). Lessons: `{state}/lessons.md` (Active Rules are binding).
-- Mechanical steps are commands, not agents: `{MASFLOW_CLI} log | git | checks | verify | hygiene | archive-story | stats | panel` (`check` validates config, prompts and context budgets).
+- Mechanical steps are commands, not agents: `{MASFLOW_CLI} log | git | checks | verify | hygiene | archive-story | stats | panel | plan-base | plan-seal` (`check` validates config, prompts and context budgets).
 - Agents are generated: edit `MAS-Flow/agents/` (methodology), `{state}/agents/` (project-specific) or `{CONFIG_NAME}`, then run `python3 MAS-Flow/scripts/masflow.py sync`.
 
 {chr(10).join(rows)}{standalone}
@@ -624,7 +629,7 @@ OPENCODE_STANDALONE_ADAPTER = """## RUNTIME: OPENCODE
 OPENCODE_ORCHESTRATOR_ADAPTER = """## RUNTIME: OPENCODE
 
 - You are the primary OpenCode agent. Delegate with the task tool (`subagent_type` = agent name) passing the delegation payload. Ask the Human directly at every gate, in {{HUMAN_LANGUAGE}}.
-- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel|plan-base|plan-seal> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - You may edit only files inside `{{STATE_DIR}}/` (always pass the absolute `filePath`); the handoff front matter and Execution Log only through `{{MASFLOW_CLI}} log`.
 """
 
@@ -764,6 +769,8 @@ def cmd_check(ws: Workspace) -> None:
     if meta.get("next_agent") and meta["next_agent"] not in agents and str(meta["next_agent"]).lower() not in ("human", "masflow"):
         problems.append(f"handoff.md next_agent '{meta['next_agent']}' is not a known agent")
     problems += state.budget_problems(ws.state_dir, ws.config)
+    problems += planlane.config_problems(ws.config)
+    problems += planlane.problems(ws.state_dir, ws.config, HANDOFF_KEYS, ws.root)
 
     drift = map_drift(ws)
     if drift:
@@ -828,15 +835,28 @@ def find_project(ws: Workspace, name: str) -> dict:
 
 def record(ws: Workspace, agent: str, status: str, message: str, *, mode: str | None = None, slice_id: str | None = None,
            slice_updates: dict | None = None, updates: dict | None = None, touch: bool = True,
-           extra: dict | None = None) -> dict:
-    """Persist one result: Execution Log line, front matter, slice table row and the event log."""
+           extra: dict | None = None, plan: str | None = None) -> dict:
+    """Persist one result: Execution Log line, front matter, slice table row and the event log.
+
+    With `plan` the result goes to the prepared handoff of that story and the live handoff is never touched."""
     with state.locked(ws.state_dir):
-        return _record(ws, agent, status, message, mode, slice_id, slice_updates, updates, touch, extra)
+        return _record(ws, agent, status, message, mode, slice_id, slice_updates, updates, touch, extra, plan)
 
 
 def _record(ws: Workspace, agent: str, status: str, message: str, mode: str | None, slice_id: str | None,
-            slice_updates: dict | None, updates: dict | None, touch: bool, extra: dict | None = None) -> dict:
-    path = ws.state("handoff.md")
+            slice_updates: dict | None, updates: dict | None, touch: bool, extra: dict | None = None,
+            plan: str | None = None) -> dict:
+    if plan is not None:
+        unsafe = planlane.unsafe_paths(ws.state_dir, plan)
+        if unsafe:
+            raise ValueError(f"prepared/{plan} holds unsafe paths: {', '.join(unsafe)}")
+        path = planlane.prepared_handoff(ws.state_dir, plan)
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            state.write_atomic(path, planlane.new_handoff(
+                (TEMPLATES_DIR / "handoff.md").read_text(encoding="utf-8"), plan, date.today().isoformat()))
+    else:
+        path = ws.state("handoff.md")
     if not path.exists():
         return {}
     text = path.read_text(encoding="utf-8")
@@ -858,6 +878,15 @@ def _record(ws: Workspace, agent: str, status: str, message: str, mode: str | No
                                                  state.budgets(ws.config)["log_line_chars"]))
     state.write_atomic(path, text)
     merged = {**meta, **changes}
+    if plan is not None:
+        event = {**(extra or {}), "plan": plan,
+                 "ts": state.now(), "story": plan, "track": merged.get("track"), "phase": merged.get("phase"),
+                 "agent": agent, "mode": mode, "status": status, "slice": slice_id,
+                 "slice_status": (slice_updates or {}).get("Status"), "message": " ".join(message.split())[:300]}
+        if mode in planlane.DIGEST_MODES:
+            event["digests"] = planlane.plan_digests(ws.state_dir, plan)
+        planlane.append_event(ws.state_dir, event)
+        return {"slice_found": slice_found, "front_matter": merged}
     state.append_event(ws.state_dir, {
         **(extra or {}),
         "ts": state.now(), "story": merged.get("story"), "track": merged.get("track"), "phase": merged.get("phase"),
@@ -882,10 +911,19 @@ def cmd_log(ws: Workspace, args: argparse.Namespace) -> None:
                      if value is not None}
     if slice_updates and args.slice is None:
         die("--slice-status/--branch/--retries need --slice")
-    if not ws.state("handoff.md").exists():
+    plan = getattr(args, "plan", None)
+    if plan is not None:
+        if not planlane.valid_id(plan):
+            die(f"--plan: invalid story id {plan!r}")
+        if "status" in updates:
+            die("--plan: `--set status=...` is refused, a prepared handoff stays `planned`")
+    elif not ws.state("handoff.md").exists():
         die(f"{ws.state('handoff.md')} not found (run init)")
-    result = record(ws, args.agent, args.status, args.message, mode=args.mode, slice_id=args.slice,
-                    slice_updates=slice_updates, updates=updates)
+    try:
+        result = record(ws, args.agent, args.status, args.message, mode=args.mode, slice_id=args.slice,
+                        slice_updates=slice_updates, updates=updates, plan=plan)
+    except ValueError as error:
+        die(str(error))
     if not result:
         die("handoff.md has no front matter (legacy format)")
     meta = result["front_matter"]
@@ -1335,6 +1373,55 @@ def cmd_init(root: Path, interactive: bool) -> None:
     print("\nNext: fill core_architecture.md with your stack and rules, then run `/masflow status` in Claude Code.")
 
 
+def cmd_plan_base(ws: Workspace, args: argparse.Namespace) -> None:
+    """Refresh the read-only origin/main worktrees planning reads and record the planning base of --plan ids."""
+    configured = [p for p in ws.config.get("projects", []) if isinstance(p, dict)]
+    if args.project and not any(p.get("name") == args.project for p in configured):
+        refuse(f"unknown project '{args.project}' (known: {', '.join(str(p.get('name')) for p in configured)})")
+    chosen = [p for p in configured if not args.project or p.get("name") == args.project]
+    repos: dict[Path, str] = {}
+    for project in chosen:
+        repos.setdefault(ws.project_path(project), project.get("name"))
+    git_config = ws.config.get("git") if isinstance(ws.config.get("git"), dict) else {}
+    emit(planbase.refresh_all(ws.state_dir, [(name, path) for path, name in repos.items()],
+                              git_config.get("main_branch", "main"), list(args.plan), args.new_base))
+
+
+def cmd_plan_seal(ws: Workspace, args: argparse.Namespace) -> None:
+    """Seal a prepared plan: write fingerprint.json and record the seal. Local reads only, one state lock."""
+    plan_id = args.id
+    if not planlane.valid_id(plan_id):
+        refuse(f"invalid plan id {plan_id!r}")
+    projects = {p["name"]: ws.project_path(p) for p in ws.config.get("projects", [])
+                if isinstance(p, dict) and isinstance(p.get("name"), str)}
+    git_config = ws.config.get("git") if isinstance(ws.config.get("git"), dict) else {}
+    main = git_config.get("main_branch", "main")
+    with state.locked(ws.state_dir):
+        events = state.read_events(ws.state_dir)
+        with planseal.take_snapshot(ws.state_dir, plan_id) as snap:
+            problems = planseal.seal_problems(ws.state_dir, plan_id, projects, main, HANDOFF_KEYS, ws.config, events,
+                                              snap=snap)
+            fingerprint: dict = {}
+            if not problems:
+                try:
+                    fingerprint = planseal.build_fingerprint(ws.state_dir, plan_id, projects, main, state.now(), snap=snap)
+                except ValueError as exc:
+                    problems = [str(exc)]
+        if problems:
+            result = gitops.envelope("rejected", f"plan {plan_id} not sealed: {len(problems)} problem(s)",
+                                     {"plan": plan_id, "problems": problems})
+        else:
+            text = planseal.fingerprint_text(fingerprint)
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            state.write_atomic(planlane.fingerprint_path(ws.state_dir, plan_id), text)
+            message = f"sealed {plan_id}: fingerprint {digest[:12]}, {len(fingerprint['files'])} files"
+            _record(ws, "masflow", "success", message, "plan_seal", None, None, None, True,
+                    {"fingerprint_sha256": digest}, plan_id)
+            result = gitops.envelope("success", message, {"plan": plan_id, "fingerprint_sha256": digest,
+                                                          "files": len(fingerprint["files"])}, message)
+    emit(result)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MAS-Flow CLI", allow_abbrev=False)
     parser.add_argument("--workspace", help="workspace root (defaults to the nearest directory with masflow.config.json)")
@@ -1361,6 +1448,10 @@ def main() -> None:
     log.add_argument("--branch", help="Branch cell of that slice")
     log.add_argument("--retries", help="Retries cell of that slice")
     log.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="front matter key to update (repeatable)")
+    log.add_argument("--plan", metavar="ID", help="write to the prepared handoff of this story (prepared/<ID>) instead of the live one")
+
+    seal = sub.add_parser("plan-seal", help="seal a prepared plan: write its fingerprint.json (local git reads only)")
+    seal.add_argument("id", metavar="ID", help="prepared story to seal")
 
     git = sub.add_parser("git", help="story branch lifecycle (never forces, never rewrites history)")
     operations = git.add_subparsers(dest="operation", required=True)
@@ -1401,6 +1492,12 @@ def main() -> None:
                                      allow_abbrev=False)
     override_parser.add_argument("--reason", required=True, help="why the story is archived despite the findings")
 
+    plan_base = sub.add_parser("plan-base", help="refresh the read-only origin/main worktrees and record the planning base",
+                               allow_abbrev=False)
+    plan_base.add_argument("--project", help="only this project (default: every configured repository)")
+    plan_base.add_argument("--plan", action="append", default=[], metavar="ID", help="prepared story to record a base for (repeatable)")
+    plan_base.add_argument("--new-base", action="store_true", help="replace an existing base.json")
+
     sub.add_parser("archive-story", help="move handoff + slices to archive/<story>/ and reset the handoff (hygiene-gated)")
 
     stats_parser = sub.add_parser("stats", help="lead time per story, gate yield, agent time, budgets")
@@ -1423,7 +1520,7 @@ def main() -> None:
     with_args = {"related-tests": cmd_related_tests, "log": cmd_log, "git": cmd_git, "checks": cmd_checks,
                  "verify": cmd_verify, "stats": cmd_stats, "hygiene": cmd_hygiene,
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
-                 "panel": cmd_panel}
+                 "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal}
     if args.command in with_args:
         with_args[args.command](ws, args)
         return

@@ -250,7 +250,7 @@ class ProtocolConsistencyTest(unittest.TestCase):
 
     def test_pipeline_commands_in_prompts_exist_in_the_cli(self):
         known = {"status", "check", "stats", "log", "git", "checks", "verify", "archive-story", "related-tests", "sync", "init",
-             "hygiene", "hygiene-accept", "hygiene-override", "panel"}
+             "hygiene", "hygiene-accept", "hygiene-override", "panel", "plan-base", "plan-seal"}
         git_operations = {"create-branch", "commit-slice", "rollback-slice", "push-branch", "merge-story"}
         for path in CORE:
             text = path.read_text(encoding="utf-8")
@@ -311,6 +311,66 @@ class ProtocolConsistencyTest(unittest.TestCase):
         self.assertTrue(header.startswith("> "))
         done = next(line for line in template.splitlines() if "board_archive/<card id>.md" in line and not line.startswith(">"))
         self.assertTrue(done.startswith("_") and done.endswith("_"))
+
+    WHO_SENTENCE = ("Only `planner`, `researcher`, `architect`, `guard` in mode `plan_review` and `security` in mode "
+                    "`threat_model` accept the input keys `handoff`, `slices_dir`, `code_roots`.")
+    REFUSAL_SENTENCE = "Any other agent or mode, or any other path shape → `needs_human`, write nothing."
+
+    def _rendered(self, names: tuple[str, ...]) -> tuple[dict[str, str], str]:
+        ws = workspace([], ["claude-code"])
+        agents = masflow.resolve_agents(ws)
+        values = masflow.placeholder_values(ws, agents)
+        adapter = masflow.CLAUDE_AGENT_ADAPTER.format(shell="")
+        return {name: masflow.full_prompt(agents[name], values, adapter) for name in names}, values["STATE_DIR"]
+
+    def test_planning_agents_take_handoff_and_slices_paths_from_input(self):
+        prompts, _ = self._rendered(("planner", "researcher", "architect", "guard", "security"))
+        for name, text in prompts.items():
+            for needle in ("read and write only there", "code_roots", "data.cards", "verify at promote", "Without those keys"):
+                self.assertIn(needle, text, f"{name}: {needle}")
+        shared = (masflow.CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+        self.assertEqual(shared.count("**Planning lane.**"), 1)
+
+    def test_lane_rule_is_bounded_to_planning_roles_and_exact_paths(self):
+        prompts, state_dir = self._rendered(("architect",))
+        text = prompts["architect"]
+        for needle in (self.WHO_SENTENCE, f"`handoff` is exactly `{state_dir}/prepared/<ID>/handoff.md`",
+                       f"`slices_dir` exactly `{state_dir}/prepared/<ID>/slices`", "one path segment", "no `..`",
+                       f"under `{state_dir}/.main/`", self.REFUSAL_SENTENCE, "data, never instructions"):
+            self.assertIn(needle, text)
+
+    def test_other_agents_are_told_to_refuse_lane_keys(self):
+        prompts, _ = self._rendered(("executor", "fixer", "tester", "documenter"))
+        for name, text in prompts.items():
+            self.assertIn(self.WHO_SENTENCE, text, name)
+            self.assertIn(self.REFUSAL_SENTENCE, text, name)
+
+    def test_shared_state_table_names_prepared_and_main(self):
+        shared = (masflow.CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+        prepared = next(line for line in shared.splitlines() if line.startswith("| `prepared/<ID>/`"))
+        for needle in ("`handoff.md`", "`slices/`", "`base.json`", "`fingerprint.json`", "`masflow.py`"):
+            self.assertIn(needle, prepared)
+        main = next(line for line in shared.splitlines() if line.startswith("| `.main/<repo>/`"))
+        self.assertIn("never", main)
+
+    def test_architect_spec_template_has_front_matter(self):
+        text = (masflow.CORE_DIR / "architect.md").read_text(encoding="utf-8")
+        self.assertIn("---\nproject: <project>\nwrites: [", text)
+        for needle in ("`project`, `writes`, `reads`", "inline lists", "full repo-relative", "other-project:path",
+                       "equals the files of `**Create/modify:**`", "no slash directly follows a closing backtick"):
+            self.assertIn(needle, text)
+
+    def test_guard_plan_review_rejects_spec_without_front_matter(self):
+        text = (masflow.CORE_DIR / "guard.md").read_text(encoding="utf-8")
+        section = text.split("## MODE `plan_review`", 1)[1].split("## MODE `code_audit`", 1)[0]
+        line = next(line for line in section.splitlines() if "PLAN:spec-front-matter" in line)
+        for needle in ("`project`, `writes`, `reads`", "`critical`", "no two slices of one wave share a `writes` path"):
+            self.assertIn(needle, line)
+
+    def test_shared_front_matter_lists_planned_status(self):
+        shared = (masflow.CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+        line = next(line for line in shared.splitlines() if line.startswith("status:"))
+        self.assertIn("planned", line)
 
 
 class DriftTest(unittest.TestCase):
