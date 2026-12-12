@@ -45,7 +45,10 @@ import gitops  # noqa: E402
 import hygiene  # noqa: E402
 import plancheck  # noqa: E402
 import planbase  # noqa: E402
+import planbuild  # noqa: E402
+import planinstall  # noqa: E402
 import planlane  # noqa: E402
+import planpromote  # noqa: E402
 import planseal  # noqa: E402
 import plansealed  # noqa: E402
 import panel  # noqa: E402
@@ -1503,6 +1506,65 @@ def cmd_plan_check(ws: Workspace, args: argparse.Namespace) -> None:
     _plan_check_emit(event)
 
 
+def _plan_promote_envelope(status: str, plan: str, summary: str, data: dict | None = None) -> dict:
+    return gitops.envelope(status, f"plan-promote {plansealed.echo(plan)}: {summary}",
+                           {"plan": plansealed.echo(plan), **(data or {})}, f"plan-promote {plansealed.echo(plan)}: {summary}")
+
+
+def _plan_promote_locked(ws: Workspace, plan: str, main: str, projects: dict[str, Path]) -> dict:
+    """Recover, refuse or install, under the state lock the caller holds. No network, no `record`."""
+    try:
+        recovered = planinstall.recover(ws.state_dir, state.read_events(ws.state_dir))
+    except ValueError as exc:
+        return _plan_promote_envelope("needs_human", plan, "an interrupted promote needs a Human",
+                                      {"problems": [plansealed.echo(exc)]})
+    except OSError as exc:
+        return _plan_promote_envelope("error", plan, f"recovery failed: {plansealed.echo(exc)}")
+    events = state.read_events(ws.state_dir)
+    with planseal.take_snapshot(ws.state_dir, plan) as snap:
+        sealed = plansealed.load(ws.state_dir, plan, projects, events, snap)
+        now = state.now()
+        reasons, classification = planpromote.refusals(ws.state_dir, sealed, snap, projects, main, ws.config, events,
+                                                       now, handoff_keys=HANDOFF_KEYS)
+        if sealed.invalid:
+            return _plan_promote_envelope("error", plan, "the sealed plan is invalid", {"problems": list(sealed.invalid)})
+        if reasons:
+            return _plan_promote_envelope("needs_human", plan, f"refused: {len(reasons)} problem(s)",
+                                          {"problems": reasons, "recovered": recovered})
+        template = (TEMPLATES_DIR / "handoff.md").read_text(encoding="utf-8")
+        text = planbuild.build_handoff(snap, sealed, template, HANDOFF_KEYS, date.today().isoformat())
+        problems = planbuild.live_problems(text, snap.specs, HANDOFF_KEYS, sealed)
+        if problems:
+            return _plan_promote_envelope("needs_human", plan, f"the built handoff is refused: {len(problems)} problem(s)",
+                                          {"problems": [plansealed.echo(problem) for problem in problems]})
+        review = plancheck.recorded_review(events, plan, sealed.digest) if classification["result"] == "review" else None
+        event = planpromote.promote_event(sealed, classification, review, now)
+        try:
+            planinstall.install(ws.state_dir, plan, text, snap.specs, event)
+        except Exception as exc:  # noqa: BLE001 - every install failure is an error envelope, the state restored
+            return _plan_promote_envelope("error", plan, f"install failed: {plansealed.echo(exc)}")
+    current = state.split_front_matter(text)[0].get("current_slice")
+    return _plan_promote_envelope("success", plan, f"promoted at phase 4, slice {plansealed.echo(current)}",
+                                  {"fingerprint_sha256": sealed.digest, "slices": len(sealed.fingerprint["slices"]),
+                                   "current_slice": current})
+
+
+def cmd_plan_promote(ws: Workspace, args: argparse.Namespace) -> None:
+    """Promote a sealed, checked plan into the idle live handoff at phase 4. One state lock, no network."""
+    plan = args.id
+    git_config = ws.config.get("git") if isinstance(ws.config.get("git"), dict) else {}
+    main = git_config.get("main_branch", "main")
+    if not planlane.valid_id(plan):
+        emit(_plan_promote_envelope("error", plan, "invalid plan id"))
+    if not planbase.valid_main(main):
+        emit(_plan_promote_envelope("error", plan, f"invalid main branch {plansealed.echo(main)}"))
+    projects = {p["name"]: ws.project_path(p) for p in ws.config.get("projects", [])
+                if isinstance(p, dict) and isinstance(p.get("name"), str)}
+    with state.locked(ws.state_dir):
+        result = _plan_promote_locked(ws, plan, main, projects)
+    emit(result)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MAS-Flow CLI", allow_abbrev=False)
     parser.add_argument("--workspace", help="workspace root (defaults to the nearest directory with masflow.config.json)")
@@ -1539,6 +1601,10 @@ def main() -> None:
     check_plan.add_argument("id", metavar="ID", help="sealed prepared story to check")
     check_plan.add_argument("--record-review", action="store_true", help="record the Human review of the changes just shown")
     check_plan.add_argument("--by", help="who reviewed (with --record-review)")
+
+    promote_plan = sub.add_parser("plan-promote", help="promote a sealed, checked plan into the idle live handoff (no network)",
+                                  allow_abbrev=False)
+    promote_plan.add_argument("id", metavar="ID", help="sealed prepared story to promote")
 
     git = sub.add_parser("git", help="story branch lifecycle (never forces, never rewrites history)")
     operations = git.add_subparsers(dest="operation", required=True)
@@ -1608,7 +1674,7 @@ def main() -> None:
                  "verify": cmd_verify, "stats": cmd_stats, "hygiene": cmd_hygiene,
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
                  "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal,
-                 "plan-check": cmd_plan_check}
+                 "plan-check": cmd_plan_check, "plan-promote": cmd_plan_promote}
     if args.command in with_args:
         with_args[args.command](ws, args)
         return
