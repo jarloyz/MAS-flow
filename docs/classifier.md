@@ -129,7 +129,9 @@ Result: 32 open cards → 15 agent groups + 4 Human sessions, 1 card to close (d
 
 Why fewer merges than expected: the trial kept phases apart (now the rule in §3). Why more L groups: the first rubric sent every cross-context change to L (fixed in §4). The 13 design gaps it reported are folded into §3-§8; the rest are open questions in §11.
 
-Acceptance for the built version: the same board gives the same Human sessions, closes and merges, no group spans two phases, and data-only cross-context groups come out M.
+A second run with the revised design (same day) confirmed both fixes: no group spans two phases, BLT-25 came out M (architect runs in the foundations phase: 3 → 2). It also showed that the first run's debt list was a guess from prose: under §8, BLT-17 ("cuando existan presets") is `espera: <condition>`, and BLT-23 ("opcional") is debt pulled into the data-tests group. Some sizes changed between runs without a rule change (BLT-5 M → L, BLT-6 L → M): model variance, which is why §6 keeps every mechanical decision in the script.
+
+Acceptance for the built version: on the same board, the Human sessions, the close of BLT-32, the merges (BLT-14 and BLT-30 into BLT-3c, BLT-34 into BLT-19), the conditional cards (BLT-17, IDEA-36) and the debt (BLT-31; BLT-23 pulled into BLT-21) match; no group spans two phases; data-only cross-context groups come out M; two runs give the same groups and order.
 
 ## 11. Open questions
 
@@ -138,3 +140,11 @@ Acceptance for the built version: the same board gives the same Human sessions, 
 - Whether `intake --apply` may reorder a pinned card's dependencies (proposal: no; it reports the conflict).
 - Whether the classifier's size can be overridden by the planner when the story turns out bigger (proposal: only by sending it back to `classify`).
 - When to merge two adjacent S groups of different capabilities into one `fast` story (the trial kept them apart; a rule such as "same phase, ≤ 4 files together" would merge them).
+
+Found in the second run, to settle when it is built:
+
+- **Phase list as input.** Phases exist only in card text ("fase: 0 cimientos"). Each project needs a declared, ordered phase list (config or `product_map.md`) that the classifier reads.
+- **Process cost in priority.** A card that removes recurring friction from the pipeline (CHECK-1: about 3 Human interruptions per story) ranks last under §5. Either add a rule "removes recurring pipeline cost" after rule 1, or rely on rule 4 (Human pin).
+- **Severity field and migration.** §8 forbids guessing severity, but existing cards say "opcional" or "residual" in prose. Add `sev: low|med|high` to cards and a one-time migration that maps the old prose, reviewed by the Human.
+- **Provisional size.** The agent part of an `espera: humano` card cannot be sized before the Human's input (BLT-4, BLT-12): allow `tamaño: ?` that blocks the start until classified again.
+- Minor: whether `after: <story>` of an epic means the closed story or the whole epic; whether two same-phase cards where one is `after` the other may be grouped; whether migrating existing behaviour to an existing pattern counts as a "new capability"; which files besides `masflow.config.json` count for `toca: config` (engine project file, MAS-Flow scripts).
