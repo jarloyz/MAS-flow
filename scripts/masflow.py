@@ -792,19 +792,25 @@ def cmd_related_tests(ws: Workspace, args: argparse.Namespace) -> None:
         sys.exit(2)
     only = None
     if args.only:
-        only, ignored = related_tests.normalize_only(ws.project_path(project), args.only)
+        try:
+            only, ignored = related_tests.normalize_only(ws.project_path(project), args.only, ws.root)
+        except ValueError as exc:
+            print(f"masflow: {exc}", file=sys.stderr)
+            sys.exit(2)
         for raw in ignored:
-            print(f"masflow: warning: --only '{raw}' is outside project '{args.project}'; ignored", file=sys.stderr)
+            print(f"masflow: warning: --only '{related_tests.describe_path(raw)}' is outside project '{args.project}'; ignored", file=sys.stderr)
     try:
         result, code = related_tests.related(
             project, ws.project_path(project), lambda text: ws.expand(text, project), args.base, args.group,
-            only=only,
+            only=only, detail=True,
         )
     except ValueError as exc:
         print(f"masflow: {exc}", file=sys.stderr)
         sys.exit(2)
     except related_tests.GitError as exc:
         die(f"git failed: {exc}")
+    for warning in result.get("warnings", []):
+        print(f"masflow: warning: {warning}", file=sys.stderr)
     if not code and not result["base_resolved"]:
         print(f"masflow: warning: base '{args.base}' not resolved; using working-tree changes only", file=sys.stderr)
     if code:
@@ -955,19 +961,21 @@ def cmd_git(ws: Workspace, args: argparse.Namespace) -> None:
     story = args.story or meta.get("story")
     if not story:
         die("no --story given and the handoff has no story")
-    branch = f"{git_config.get('branch_prefix', 'masflow/')}{story}"
+    flow = project.get("flow", "branch")
+    # `direct` flow (production content): no story branch; slices commit on the main branch and nothing is merged
+    branch = main_branch if flow == "direct" else f"{git_config.get('branch_prefix', 'masflow/')}{story}"
     slice_id = getattr(args, "slice", None)
     if args.operation == "create-branch":
-        result = gitops.create_branch(repo, branch, main_branch)
+        result = gitops.create_branch(repo, branch, main_branch, flow)
     elif args.operation == "commit-slice":
         result = gitops.commit_slice(repo, branch, str(story), args.slice, args.message, args.files, project_formatter(ws, project))
     elif args.operation == "rollback-slice":
         result = gitops.rollback_slice(repo, branch, args.commits)
     elif args.operation == "push-branch":
-        result = gitops.push_branch(repo, branch)
+        result = gitops.push_branch(repo, branch, flow, main_branch)
     else:
         result = gitops.merge_story(repo, branch, main_branch, str(story), args.title or str(meta.get("title") or story),
-                                    args.body or "", validated=args.validated, use_gh=not args.no_gh)
+                                    args.body or "", validated=args.validated, use_gh=not args.no_gh, flow=flow)
     result["data"]["project"] = args.project
     if meta.get("story") and str(meta.get("story")) == str(story):
         slice_updates = {"Branch": branch} if args.operation == "commit-slice" and result["status"] in ("success", "warnings") else None

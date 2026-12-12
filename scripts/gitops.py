@@ -49,6 +49,16 @@ def porcelain(repo: Path) -> tuple[list[str], list[str]]:
     return tracked, untracked
 
 
+# State files that every masflow command rewrites; they must not count as a dirty tree (exact paths).
+STATE_FILES = (".masflow/events.jsonl", ".masflow/handoff.md")
+
+
+def dirty_tracked(repo: Path) -> list[str]:
+    """Tracked changes in the working tree, excluding the masflow state files (exact path, relative to the repo root)."""
+    tracked, _ = porcelain(repo)  # `git status --porcelain` paths are always relative to the repo root
+    return [entry for entry in tracked if entry not in STATE_FILES]
+
+
 def relative(repo: Path, files: list[str]) -> list[str]:
     result = []
     for name in files:
@@ -71,9 +81,25 @@ def wrong_branch(repo: Path, branch: str, command: str) -> dict | None:
     return None
 
 
+def direct_skip(repo: Path, command: str, main: str, reason: str, check_clean: bool = False) -> dict:
+    """`direct` flow (content committed straight on the main branch): the operation has nothing to do and exits 0.
+
+    With `check_clean`, tracked changes other than the masflow state files still block, so what is reported as done
+    matches what was committed."""
+    data = {"command": command, "repo": str(repo), "branch": main, "commit": None, "skipped": True, "flow": "direct"}
+    if (bad := not_a_repo(repo)):
+        return bad
+    if check_clean and (tracked := dirty_tracked(repo)):
+        data["pending_changes"] = tracked
+        return envelope("needs_human", f"{command}: tracked files have uncommitted changes in a direct-flow project", data)
+    return envelope("success", f"{command} skipped: direct-flow project commits on {main}; {reason}", data, f"{command} skipped (direct flow)")
+
+
 # --------------------------------------------------------------------------- commands
 
-def create_branch(repo: Path, branch: str, main: str) -> dict:
+def create_branch(repo: Path, branch: str, main: str, flow: str = "branch") -> dict:
+    if flow == "direct":
+        return direct_skip(repo, "create_branch", main, "no story branch is created")
     data = {"command": "create_branch", "repo": str(repo), "branch": branch}
     if (bad := not_a_repo(repo)):
         return bad
@@ -156,11 +182,13 @@ def rollback_slice(repo: Path, branch: str, commits: list[str]) -> dict:
     return envelope("success", f"reverted {len(commits)} commit(s)", data, f"rollback: reverted {', '.join(commits)}")
 
 
-def push_branch(repo: Path, branch: str) -> dict:
+def push_branch(repo: Path, branch: str, flow: str = "branch", main: str = "main") -> dict:
+    if flow == "direct":
+        return direct_skip(repo, "push_branch", main, "nothing is pushed", check_clean=True)
     data = {"command": "push_branch", "repo": str(repo), "branch": branch}
     if (bad := not_a_repo(repo)) or (bad := wrong_branch(repo, branch, "push_branch")):
         return bad
-    tracked, _ = porcelain(repo)
+    tracked = dirty_tracked(repo)
     if tracked:
         data["pending_changes"] = tracked
         return envelope("needs_human", "tracked files have uncommitted changes; the pushed branch would not match what was validated", data)
@@ -174,13 +202,15 @@ def push_branch(repo: Path, branch: str) -> dict:
 
 
 def merge_story(repo: Path, branch: str, main: str, story: str, title: str, body: str = "",
-                validated: bool = False, use_gh: bool = True) -> dict:
+                validated: bool = False, use_gh: bool = True, flow: str = "branch") -> dict:
+    if flow == "direct":
+        return direct_skip(repo, "merge_story", main, "nothing to merge", check_clean=True)
     data = {"command": "merge_story", "repo": str(repo), "branch": branch, "commit": None, "pr_url": None}
     if not validated:
         return envelope("needs_human", "merge_story needs --validated: run it only after every gate of the story close is green", data)
     if (bad := not_a_repo(repo)):
         return bad
-    tracked, _ = porcelain(repo)
+    tracked = dirty_tracked(repo)
     if tracked:
         data["pending_changes"] = tracked
         return envelope("needs_human", "tracked files have uncommitted changes; refusing to merge", data)
