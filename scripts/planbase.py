@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 
@@ -59,8 +60,13 @@ def fetch(repo: Path, main: str) -> tuple[bool, str]:
     return proc.returncode == 0, gitops.out(proc)
 
 
-def worktree_sha(path: Path) -> str | None:
-    proc = git(path, "rev-parse", "HEAD")
+def held(git_dir: Path, work_tree: Path) -> tuple[str, str]:
+    """Explicit repository selection: git never reads the `.git` file inside the work tree."""
+    return f"--git-dir={git_dir}", f"--work-tree={work_tree}"
+
+
+def worktree_sha(path: Path, git_dir: Path | None = None) -> str | None:
+    proc = git(path, *(held(git_dir, path) if git_dir else ()), "rev-parse", "HEAD")
     return proc.stdout.strip() or None if proc.returncode == 0 else None
 
 
@@ -84,36 +90,43 @@ def _resolved_git_path(base: Path, text: str) -> Path:
     return (path if path.is_absolute() else base / path).resolve()
 
 
-def _identity_problem(repo: Path, target: Path) -> str | None:
-    """Why `target` is not the linked worktree git registered for it, or None.
+def _identity_problem(repo: Path, target: Path) -> tuple[str | None, Path | None]:
+    """(reason, None) when `target` is not the linked worktree git registered for it, else (None, its git dir).
 
     The `.git` file inside `target` is writable by planning agents and decides which repository git acts on, so
     the target must prove its own identity (only `rev-parse`) before any other git call runs inside it.
     """
+    dot_git = target / ".git"
+    try:
+        mode = dot_git.lstat().st_mode
+    except OSError:
+        return f"{dot_git} is missing", None
+    if not stat.S_ISREG(mode):
+        return f"{dot_git} is not a regular file (symlink or directory)", None
     common = git(repo, "rev-parse", "--git-common-dir")
     if common.returncode != 0 or not common.stdout.strip():
-        return f"cannot read the git common dir of {repo}"
+        return f"cannot read the git common dir of {repo}", None
     project_common = _resolved_git_path(repo, common.stdout)
     absolute = git(target, "rev-parse", "--absolute-git-dir")
     if absolute.returncode != 0 or not absolute.stdout.strip():
-        return f"cannot read the git dir of {target}"
+        return f"cannot read the git dir of {target}", None
     git_dir = _resolved_git_path(target, absolute.stdout)
     if not git_dir.is_relative_to(project_common / "worktrees") or git_dir == project_common / "worktrees":
-        return f"{target} uses git dir {git_dir}, not a linked worktree dir under {project_common / 'worktrees'}"
+        return f"{target} uses git dir {git_dir}, not a linked worktree dir under {project_common / 'worktrees'}", None
     target_common = git(target, "rev-parse", "--git-common-dir")
     if target_common.returncode != 0 or _resolved_git_path(target, target_common.stdout) != project_common:
-        return f"{target} belongs to another repository than {repo}"
+        return f"{target} belongs to another repository than {repo}", None
     top = git(target, "rev-parse", "--show-toplevel")
     if top.returncode != 0 or _resolved_git_path(target, top.stdout) != target.resolve():
-        return f"{target} is not the top level of its own git work tree"
+        return f"{target} is not the top level of its own git work tree", None
     backlink = git_dir / "gitdir"
     try:
         registered = _resolved_git_path(git_dir, backlink.read_text(encoding="utf-8"))
     except OSError:
-        return f"{git_dir} does not name the worktree it belongs to"
-    if registered != (target / ".git").resolve():
-        return f"{git_dir} belongs to the worktree at {registered.parent}, not {target}"
-    return None
+        return f"{git_dir} does not name the worktree it belongs to", None
+    if registered != target.resolve() / ".git":
+        return f"{git_dir} belongs to the worktree at {registered.parent}, not {target}", None
+    return None, git_dir
 
 
 def refresh(repo: Path, main: str, target: Path) -> dict:
@@ -128,28 +141,29 @@ def refresh(repo: Path, main: str, target: Path) -> dict:
     if container.is_symlink() or target.is_symlink():
         return _result("needs_human", target, None, f"{container} or {target} is a symlink")
     exists = target.exists()
+    git_dir: Path | None = None
     if exists:
         if not target.resolve().is_relative_to(container.resolve()):
             return _result("needs_human", target, None, f"{target} resolves outside {container}")
         if not _is_worktree_of(repo, target):
             return _result("needs_human", target, None, f"{target} is not a worktree of {repo}")
-        mismatch = _identity_problem(repo, target)
-        if mismatch:
-            return _result("needs_human", target, None, mismatch)
-        status = git(target, "status", "--porcelain")
+        mismatch, git_dir = _identity_problem(repo, target)
+        if mismatch or git_dir is None:
+            return _result("needs_human", target, None, mismatch or f"{target} has no verified git dir")
+        status = git(target, *held(git_dir, target.resolve()), "status", "--porcelain")
         if status.returncode != 0 or status.stdout.strip():
-            return _result("needs_human", target, worktree_sha(target), f"{target} has local changes: not cleaned")
+            return _result("needs_human", target, worktree_sha(target, git_dir), f"{target} has local changes: not cleaned")
     ok, output = fetch(repo, main)
     if not ok:
-        return _result("error", target, worktree_sha(target) if exists else None, f"fetch of origin/{main} failed: {output}")
+        return _result("error", target, worktree_sha(target, git_dir) if exists else None, f"fetch of origin/{main} failed: {output}")
     sha = origin_sha(repo, main)
     if sha is None:
-        return _result("error", target, worktree_sha(target) if exists else None, f"origin/{main} not found after fetch")
+        return _result("error", target, worktree_sha(target, git_dir) if exists else None, f"origin/{main} not found after fetch")
     if exists:
-        if worktree_sha(target) != sha:
-            proc = git(target, "checkout", "--detach", sha)
+        if worktree_sha(target, git_dir) != sha:
+            proc = git(target, *held(git_dir, target.resolve()), "checkout", "--detach", sha)
             if proc.returncode != 0:
-                return _result("error", target, worktree_sha(target), f"checkout failed: {gitops.out(proc)}")
+                return _result("error", target, worktree_sha(target, git_dir), f"checkout failed: {gitops.out(proc)}")
     else:
         container.mkdir(parents=True, exist_ok=True)
         if container.is_symlink():
@@ -157,7 +171,7 @@ def refresh(repo: Path, main: str, target: Path) -> dict:
         proc = git(repo, "worktree", "add", "--detach", str(target), sha)
         if proc.returncode != 0:
             return _result("error", target, None, f"worktree add failed: {gitops.out(proc)}")
-    actual = worktree_sha(target)
+    actual = worktree_sha(target, git_dir)
     if actual != sha:
         return _result("error", target, actual, f"worktree is at {actual}, expected {sha}")
     return _result("success", target, sha, f"worktree at origin/{main}")

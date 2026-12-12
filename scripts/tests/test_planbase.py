@@ -329,6 +329,36 @@ class RefusalTest(PlanBaseCase):
         self.assertEqual("needs_human", result["status"])
         self.assertEqual(before, [sh(other, "git", "rev-parse", "HEAD"), sh(other, "git", "status", "--porcelain", "-z")])
 
+    def test_symlinked_target_git_to_other_worktree_is_refused(self) -> None:
+        self.run_all()
+        other = self.root / "other-wt"
+        sh(self.repo, "git", "worktree", "add", "-q", "--detach", str(other), "HEAD")
+        self.push("newer.txt")
+        (self.target / ".git").unlink()
+        (self.target / ".git").symlink_to(other / ".git")
+        before = [sh(other, "git", "rev-parse", "HEAD"), sh(other, "git", "status", "--porcelain", "-z"),
+                  sh(other, "git", "ls-files", "-s")]
+        result = self.run_all()
+        self.assertEqual("needs_human", result["status"])
+        self.assertEqual(before, [sh(other, "git", "rev-parse", "HEAD"), sh(other, "git", "status", "--porcelain", "-z"),
+                                  sh(other, "git", "ls-files", "-s")])
+
+    def test_target_git_rewritten_during_fetch_leaves_project_unchanged(self) -> None:
+        self.run_all()
+        self.push("newer.txt")
+        real_fetch = planbase.fetch
+
+        def rewriting(repo, main):
+            result = real_fetch(repo, main)
+            (self.target / ".git").write_text(f"gitdir: {self.repo / '.git'}\n", encoding="utf-8")
+            return result
+
+        before = self.project_snapshot(self.repo)
+        with mock.patch.object(planbase, "fetch", rewriting):
+            self.run_all()
+        self.assertEqual(before, self.project_snapshot(self.repo))
+        self.assertEqual("refs/heads/main", before[0])
+
     def test_symlinked_target_is_refused(self) -> None:
         elsewhere = self.root / "elsewhere"
         elsewhere.mkdir()
