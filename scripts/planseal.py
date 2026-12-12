@@ -361,8 +361,11 @@ def _ordered(loaded: dict[str, dict], order: list[str]) -> dict[str, dict]:
 
 
 def seal_problems(state_dir: Path, plan_id: str, projects: dict[str, Path], main: str, handoff_keys: list[str],
-                  config: dict, events: list[dict], snap: Snapshot | None = None) -> list[str]:
-    """Every reason `plan-seal` refuses (empty = sealable). `projects` = configured name -> resolved root."""
+                  config: dict, events: list[dict], snap: Snapshot | None = None,
+                  content_only: bool = False) -> list[str]:
+    """Every reason `plan-seal` refuses (empty = sealable). `projects` = configured name -> resolved root.
+
+    `content_only` stops right after the plan and base record checks: no worktree check, no file comparison, no git."""
     if not planlane.valid_id(plan_id):
         return [f"invalid plan id {plan_id!r}"]
     with _use(snap, state_dir, plan_id) as shot:
@@ -390,7 +393,7 @@ def seal_problems(state_dir: Path, plan_id: str, projects: dict[str, Path], main
         used = _used_projects(loaded)
         record, base_found = _base_record(shot, plan_id, projects, used, events)
         found += base_found
-        if found or record is None:
+        if found or record is None or content_only:
             return found
         seal, worktree_found = _worktree_problems(state_dir, projects, main, used)
         if worktree_found:
@@ -424,3 +427,13 @@ def build_fingerprint(state_dir: Path, plan_id: str, projects: dict[str, Path], 
 
 def fingerprint_text(data: dict) -> str:
     return json.dumps(data, sort_keys=True, ensure_ascii=True) + "\n"
+
+
+# --------------------------------------------------------------------------- public names for the sealed-plan reader
+
+read_regular = _read_regular
+load_specs = _load_specs
+used_projects = _used_projects
+all_keys = _all_keys
+base_record = _base_record
+aware_datetime = _aware_datetime

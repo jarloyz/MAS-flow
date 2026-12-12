@@ -43,9 +43,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitops  # noqa: E402
 import hygiene  # noqa: E402
+import plancheck  # noqa: E402
 import planbase  # noqa: E402
+import planbuild  # noqa: E402
+import planinstall  # noqa: E402
 import planlane  # noqa: E402
+import planpromote  # noqa: E402
 import planseal  # noqa: E402
+import plansealed  # noqa: E402
 import panel  # noqa: E402
 import related_tests  # noqa: E402
 import runs  # noqa: E402
@@ -427,7 +432,7 @@ CLAUDE_ORCHESTRATOR_ADAPTER = """## RUNTIME: CLAUDE CODE
 You are the **main Claude Code session** running the `/masflow` skill. Invocation arguments: `$ARGUMENTS`
 
 - **Delegate** with the `Agent` tool: `subagent_type` = agent name from the roster; `prompt` = the delegation payload (section 5) as JSON plus one sentence of instruction. Subagents have no memory of this conversation.
-- **Mechanical steps** run with the `Bash` tool, one command per call, from `{{WORKSPACE}}`: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel|plan-base|plan-seal> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- **Mechanical steps** run with the `Bash` tool, one command per call, from `{{WORKSPACE}}`: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel|plan-base|plan-seal|plan-check|plan-promote> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - Run dependent steps in the **foreground** (`run_in_background: false`). Launch the steps the pipeline marks as parallel (plan gates, story-close gates, `survey` per area, slices of one wave) as several `Agent` calls in **one message**.
 - **Per-mode models** (from `mode_models` in the config; the `model` parameter of the Agent call overrides the agent's own model for that call only):
 {{MODE_MODELS}}
@@ -602,7 +607,7 @@ This workspace runs the **MAS-Flow** pipeline (methodology in `{MASFLOW_DIR.rela
 - `/masflow <goal|card>` starts a story (planner → options → you choose), `/masflow next` runs the next step, `/masflow status` / `/masflow board` show the state, `/masflow control` runs control mode, `/masflow map [project|area]` maps the product (run it first on a new workspace), `/masflow plan <card>…` prepares sealed plans for open cards while a story is live.
 - While running `/masflow`, the main session is the **orchestrator**: it delegates to the subagents below and edits only `{state}/` files.
 - Pipeline state: `{state}/handoff.md` (YAML front matter) and one spec per slice in `{state}/slices/`. Task flow: `{state}/board.md`. What the product does: `{state}/product_map.md` (capabilities `CAP-...`, every story links one). Lessons: `{state}/lessons.md` (Active Rules are binding).
-- Mechanical steps are commands, not agents: `{MASFLOW_CLI} log | git | checks | verify | hygiene | archive-story | stats | panel | plan-base | plan-seal` (`check` validates config, prompts and context budgets).
+- Mechanical steps are commands, not agents: `{MASFLOW_CLI} log | git | checks | verify | hygiene | archive-story | stats | panel | plan-base | plan-seal | plan-check | plan-promote` (`check` validates config, prompts and context budgets).
 - Agents are generated: edit `MAS-Flow/agents/` (methodology), `{state}/agents/` (project-specific) or `{CONFIG_NAME}`, then run `python3 MAS-Flow/scripts/masflow.py sync`.
 
 {chr(10).join(rows)}{standalone}
@@ -629,7 +634,7 @@ OPENCODE_STANDALONE_ADAPTER = """## RUNTIME: OPENCODE
 OPENCODE_ORCHESTRATOR_ADAPTER = """## RUNTIME: OPENCODE
 
 - You are the primary OpenCode agent. Delegate with the task tool (`subagent_type` = agent name) passing the delegation payload. Ask the Human directly at every gate, in {{HUMAN_LANGUAGE}}.
-- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel|plan-base|plan-seal> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
+- Mechanical steps run with the bash tool, one command per call: `{{MASFLOW_CLI}} <log|git|checks|verify|hygiene|archive-story|status|stats|panel|plan-base|plan-seal|plan-check|plan-promote> ...`. Each prints a result envelope; route it like an agent result. Never run any other shell command.
 - You may edit only files inside `{{STATE_DIR}}/` (always pass the absolute `filePath`); the handoff front matter and Execution Log only through `{{MASFLOW_CLI}} log`.
 """
 
@@ -1422,6 +1427,144 @@ def cmd_plan_seal(ws: Workspace, args: argparse.Namespace) -> None:
     emit(result)
 
 
+PLAN_CHECK_STATUS = {"fresh": "success", "review": "needs_human", "stale": "needs_human", "changed": "needs_human",
+                     "error": "error"}
+
+
+def _plan_check_done(ws: Workspace, plan: str | None, result: str, message: str, **fields) -> None:
+    """Append the one plan_check event of this run (own lock: error paths) and print its envelope."""
+    event = _plan_check_event(plan, result, message, **fields)
+    with state.locked(ws.state_dir):
+        planlane.append_event(ws.state_dir, event)
+    _plan_check_emit(event)
+
+
+def _plan_check_event(plan: str | None, result: str, message: str, **fields) -> dict:
+    status = fields.pop("status", PLAN_CHECK_STATUS[result])
+    event = {"ts": state.now(), "story": plan, "plan": plan, "agent": "masflow", "mode": "plan_check",
+             "status": status, "result": result, "slices": [], "fingerprint_sha256": None, "bases": {},
+             "changed_files": {}, "review_valid": False, **fields}
+    event["message"] = "".join(char if 0x20 <= ord(char) < 0x7F else "?" for char in " ".join(message.split()))[:300]
+    return event
+
+
+def _plan_check_emit(event: dict) -> None:
+    data = {key: value for key, value in event.items() if key != "ts"}
+    emit(gitops.envelope(event["status"], f"plan-check {plansealed.echo(event['plan'])}: {event['message']}", data,
+                         event["message"]))
+
+
+def cmd_plan_check(ws: Workspace, args: argparse.Namespace) -> None:
+    """Is a sealed plan still true against origin? One event per run; the fetch runs outside the state lock."""
+    plan = args.id if planlane.valid_id(args.id) else None
+    git_config = ws.config.get("git") if isinstance(ws.config.get("git"), dict) else {}
+    main = git_config.get("main_branch", "main")
+    by = args.by
+    if plan is None:
+        _plan_check_done(ws, None, "error", f"invalid plan id {plansealed.echo(args.id)}")
+    if not planbase.valid_main(main):
+        _plan_check_done(ws, plan, "error", f"invalid main branch {plansealed.echo(main)}")
+    if args.record_review != (by is not None):
+        _plan_check_done(ws, plan, "error", "--record-review and --by are used together")
+    if by is not None and not plancheck.valid_reviewer(by):
+        _plan_check_done(ws, plan, "error", f"invalid --by {plansealed.echo(by)}")
+    projects = {p["name"]: ws.project_path(p) for p in ws.config.get("projects", [])
+                if isinstance(p, dict) and isinstance(p.get("name"), str)}
+    for repo in dict.fromkeys(projects.values()):
+        fetched, detail = planbase.fetch(repo, main)
+        if not fetched:
+            _plan_check_done(ws, plan, "error", f"fetch failed in {plansealed.echo(str(repo))}: {plansealed.echo(detail)}")
+    with state.locked(ws.state_dir):
+        events = state.read_events(ws.state_dir)
+        now = state.now()
+        with planseal.take_snapshot(ws.state_dir, plan) as snap:
+            sealed = plansealed.load(ws.state_dir, plan, projects, events, snap)
+        checked = plancheck.classify(sealed, projects, main, now, planlane.settings(ws.config)["max_age_days"])
+        digest = None if sealed.invalid else sealed.digest
+        previous = plancheck.last_check(events, plan)
+        files = checked["changed_files"]
+        review = None
+        valid = plancheck.review_valid(plancheck.recorded_review(events, plan, digest), files)
+        note = ""
+        if args.record_review:
+            shown = (previous is not None and previous.get("fingerprint_sha256") == digest
+                     and previous.get("result") == "review" and previous.get("changed_files") == files)
+            if checked["result"] != "review":
+                valid, note = False, "; nothing recorded: the result is not review"
+            elif not shown:
+                valid, note = False, "; review not recorded: run plan-check and read its changes first"
+            else:
+                review, valid, note = {"by": by, "bases": checked["bases"], "files": files}, True, "; review recorded"
+        result = checked["result"]
+        status = "warnings" if result == "review" and valid else PLAN_CHECK_STATUS[result]
+        reasons = "; ".join(checked["reasons"])
+        extra = {"review": review} if review is not None else {}
+        event = _plan_check_event(plan, result, f"{result}: {reasons}{note}", status=status, slices=checked["slices"],
+                                  fingerprint_sha256=digest, bases=checked["bases"], changed_files=files,
+                                  review_valid=valid, **extra)
+        planlane.append_event(ws.state_dir, event)
+    _plan_check_emit(event)
+
+
+def _plan_promote_envelope(status: str, plan: str, summary: str, data: dict | None = None) -> dict:
+    return gitops.envelope(status, f"plan-promote {plansealed.echo(plan)}: {summary}",
+                           {"plan": plansealed.echo(plan), **(data or {})}, f"plan-promote {plansealed.echo(plan)}: {summary}")
+
+
+def _plan_promote_locked(ws: Workspace, plan: str, main: str, projects: dict[str, Path]) -> dict:
+    """Recover, refuse or install, under the state lock the caller holds. No network, no `record`."""
+    try:
+        recovered = planinstall.recover(ws.state_dir, state.read_events(ws.state_dir))
+    except ValueError as exc:
+        return _plan_promote_envelope("needs_human", plan, "an interrupted promote needs a Human",
+                                      {"problems": [plansealed.echo(exc)]})
+    except OSError as exc:
+        return _plan_promote_envelope("error", plan, f"recovery failed: {plansealed.echo(exc)}")
+    events = state.read_events(ws.state_dir)
+    with planseal.take_snapshot(ws.state_dir, plan) as snap:
+        sealed = plansealed.load(ws.state_dir, plan, projects, events, snap)
+        now = state.now()
+        reasons, classification = planpromote.refusals(ws.state_dir, sealed, snap, projects, main, ws.config, events,
+                                                       now, handoff_keys=HANDOFF_KEYS)
+        if sealed.invalid:
+            return _plan_promote_envelope("error", plan, "the sealed plan is invalid", {"problems": list(sealed.invalid)})
+        if reasons:
+            return _plan_promote_envelope("needs_human", plan, f"refused: {len(reasons)} problem(s)",
+                                          {"problems": reasons, "recovered": recovered})
+        template = (TEMPLATES_DIR / "handoff.md").read_text(encoding="utf-8")
+        text = planbuild.build_handoff(snap, sealed, template, HANDOFF_KEYS, date.today().isoformat())
+        problems = planbuild.live_problems(text, snap.specs, HANDOFF_KEYS, sealed)
+        if problems:
+            return _plan_promote_envelope("needs_human", plan, f"the built handoff is refused: {len(problems)} problem(s)",
+                                          {"problems": [plansealed.echo(problem) for problem in problems]})
+        review = plancheck.recorded_review(events, plan, sealed.digest) if classification["result"] == "review" else None
+        event = planpromote.promote_event(sealed, classification, review, now)
+        try:
+            planinstall.install(ws.state_dir, plan, text, snap.specs, event)
+        except Exception as exc:  # noqa: BLE001 - every install failure is an error envelope, the state restored
+            return _plan_promote_envelope("error", plan, f"install failed: {plansealed.echo(exc)}")
+    current = state.split_front_matter(text)[0].get("current_slice")
+    return _plan_promote_envelope("success", plan, f"promoted at phase 4, slice {plansealed.echo(current)}",
+                                  {"fingerprint_sha256": sealed.digest, "slices": len(sealed.fingerprint["slices"]),
+                                   "current_slice": current})
+
+
+def cmd_plan_promote(ws: Workspace, args: argparse.Namespace) -> None:
+    """Promote a sealed, checked plan into the idle live handoff at phase 4. One state lock, no network."""
+    plan = args.id
+    git_config = ws.config.get("git") if isinstance(ws.config.get("git"), dict) else {}
+    main = git_config.get("main_branch", "main")
+    if not planlane.valid_id(plan):
+        emit(_plan_promote_envelope("error", plan, "invalid plan id"))
+    if not planbase.valid_main(main):
+        emit(_plan_promote_envelope("error", plan, f"invalid main branch {plansealed.echo(main)}"))
+    projects = {p["name"]: ws.project_path(p) for p in ws.config.get("projects", [])
+                if isinstance(p, dict) and isinstance(p.get("name"), str)}
+    with state.locked(ws.state_dir):
+        result = _plan_promote_locked(ws, plan, main, projects)
+    emit(result)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MAS-Flow CLI", allow_abbrev=False)
     parser.add_argument("--workspace", help="workspace root (defaults to the nearest directory with masflow.config.json)")
@@ -1452,6 +1595,16 @@ def main() -> None:
 
     seal = sub.add_parser("plan-seal", help="seal a prepared plan: write its fingerprint.json (local git reads only)")
     seal.add_argument("id", metavar="ID", help="prepared story to seal")
+
+    check_plan = sub.add_parser("plan-check", help="is a sealed plan still true against origin? (fetches, one event per run)",
+                                allow_abbrev=False)
+    check_plan.add_argument("id", metavar="ID", help="sealed prepared story to check")
+    check_plan.add_argument("--record-review", action="store_true", help="record the Human review of the changes just shown")
+    check_plan.add_argument("--by", help="who reviewed (with --record-review)")
+
+    promote_plan = sub.add_parser("plan-promote", help="promote a sealed, checked plan into the idle live handoff (no network)",
+                                  allow_abbrev=False)
+    promote_plan.add_argument("id", metavar="ID", help="sealed prepared story to promote")
 
     git = sub.add_parser("git", help="story branch lifecycle (never forces, never rewrites history)")
     operations = git.add_subparsers(dest="operation", required=True)
@@ -1520,7 +1673,8 @@ def main() -> None:
     with_args = {"related-tests": cmd_related_tests, "log": cmd_log, "git": cmd_git, "checks": cmd_checks,
                  "verify": cmd_verify, "stats": cmd_stats, "hygiene": cmd_hygiene,
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
-                 "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal}
+                 "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal,
+                 "plan-check": cmd_plan_check, "plan-promote": cmd_plan_promote}
     if args.command in with_args:
         with_args[args.command](ws, args)
         return

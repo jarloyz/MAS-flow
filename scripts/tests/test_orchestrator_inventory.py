@@ -190,6 +190,8 @@ INVENTORY: tuple[Item, ...] = (
     # --- slash commands -------------------------------------------------------------------------------------
     ("slash-goal-or-card", "slash_command", 7, ("- **`<goal>` or `<card ID>`** — new story.", "Then planner Step 1")),
     ("slash-goal-first-run-hygiene", "slash_command", 7, ("FIRST run", "hygiene --json`; decide on the exit code / JSON `status` only: anything but `success` → stop with `needs_human`")),
+    ("slash-card-sealed-plan", "slash_command", 7, ("- **`<card ID>` with a sealed plan**", "`plan-check`, then `plan-promote`", "never promote by hand")),
+    ("gate-sealed-plan-refusal", "human_gate", 7, ("Any result other than `success` or `warnings`: stop and ask the Human",)),
     ("slash-map", "slash_command", 7, ("- **`map [project|area]`** — product cartography, no code changes", "`researcher` mode `survey`", "`documenter` mode `map`")),
     ("slash-board", "slash_command", 7, ("- **`board`** — show", "suggest the next Ready card")),
     ("slash-next", "slash_command", 7, ("- **`next`** (or no argument)", "If `status` is `awaiting_human`, ask the pending question instead")),
@@ -232,13 +234,13 @@ FLOORS: dict[str, int] = {
     "story_close": 19,
     "verify": 5,
     "deploy_gate": 2,
-    "human_gate": 19,
+    "human_gate": 20,
     "routing": 7,
     "payload": 15,
     "mode": 4,
     "cli_command": 15,
     "persist": 6,
-    "slash_command": 12,
+    "slash_command": 13,
     "control": 6,
     "roster": 3,
     "anti_pattern": 11,
@@ -255,7 +257,7 @@ GUARD_WORD_FLOORS: dict[int, dict[str, int]] = {
     4: {"only": 1, "Stop": 2, "needs_human": 2, "Human": 4},
     5: {"not": 2, "only": 4, "Human": 1},
     6: {"never": 1, "not": 1, "only": 1, "Human": 4},
-    7: {"never": 4, "Never": 1, "not": 2, "only": 4, "needs_human": 1, "Human": 5},
+    7: {"never": 5, "Never": 1, "not": 2, "only": 4, "needs_human": 1, "Human": 6},
     8: {"only": 1},
     9: {"needs_human": 1, "Human": 1},
 }
@@ -488,7 +490,7 @@ class InventoryTest(unittest.TestCase):
         ):
             self.assertIn(needle, doc, needle)
         commands = set(re.findall(r"masflow\.py ([a-z][a-z-]*)", doc))
-        self.assertEqual(commands, {"log", "plan-base", "plan-seal"})
+        self.assertEqual(commands, {"log", "plan-base", "plan-seal", "plan-check", "plan-promote", "hygiene"})
         parser_commands = set(re.findall(r'add_parser\("([a-z-]+)"', (Path(masflow.__file__)).read_text(encoding="utf-8")))
         self.assertLessEqual(commands, parser_commands)
         self.assertNotIn("plan-seal", self.source)
@@ -503,6 +505,21 @@ class InventoryTest(unittest.TestCase):
         self.assertIn("plan <card>", hint)
         protocol = (masflow.MASFLOW_DIR / "docs" / "protocol.md").read_text(encoding="utf-8")
         self.assertIn("planning-lane.md", protocol)
+
+    def test_sealed_plan_start_is_in_the_lane_doc_and_one_orchestrator_unit(self) -> None:
+        doc = (masflow.MASFLOW_DIR / "docs" / "planning-lane.md").read_text(encoding="utf-8")
+        self.assertIn("## 8.", doc)
+        for needle in (
+            "plan-check", "plan-promote", "--record-review --by", "{0,63}", "never a hand edit", "only after the Human accepts",
+            "`fresh`", "`review`", "`stale`", "`changed`", "promoted once",
+        ):
+            self.assertIn(needle, doc, needle)
+        section_seven = units(self.source)[7]
+        self.assertEqual(len([unit for unit in section_seven if "plan-promote" in unit]), 1)
+        self.assertLess(len(SOURCE.read_bytes()), 20480)
+        skill = self._generate_skill()
+        self.assertIn("plan-check", skill)
+        self.assertIn("plan-promote", skill)
 
     def test_generated_skill_states_every_item(self) -> None:
         skill_units = [unit for found in units(self._generate_skill()).values() for unit in found]
