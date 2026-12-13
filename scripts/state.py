@@ -8,11 +8,13 @@ story archiving.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
 import re
 import shutil
+import stat
 from datetime import datetime
 from pathlib import Path
 
@@ -191,17 +193,43 @@ def write_atomic(path: Path, text: str) -> None:
 
 # --------------------------------------------------------------------------- events
 
-def append_event(state_dir: Path, event: dict) -> None:
+class EventLogError(OSError):
+    """events.jsonl is not a regular file, or cannot be opened without following a link."""
+
+
+def check_event_log(state_dir: Path) -> None:
+    """Refuse an events.jsonl that is not a regular file. Missing is fine; creates nothing."""
+    path = state_dir / "events.jsonl"
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        raise EventLogError(f"{path} is not a regular file")
+
+
+def _append_line(state_dir: Path, line: str) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
-    with (state_dir / "events.jsonl").open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+    path = state_dir / "events.jsonl"
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise EventLogError(f"{path} is a symbolic link") from exc
+        raise
+    with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise EventLogError(f"{path} is not a regular file")
+        handle.write(line)
+
+
+def append_event(state_dir: Path, event: dict) -> None:
+    _append_line(state_dir, json.dumps(event, ensure_ascii=False) + "\n")
 
 
 def append_ascii_event(state_dir: Path, event: dict) -> None:
     """One ASCII JSON line in events.jsonl: the only ASCII event writer. Takes no lock; the caller holds `locked`."""
-    state_dir.mkdir(parents=True, exist_ok=True)
-    with (state_dir / "events.jsonl").open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(event, ensure_ascii=True) + "\n")
+    _append_line(state_dir, json.dumps(event, ensure_ascii=True) + "\n")
 
 
 def read_events(state_dir: Path) -> list[dict]:

@@ -105,7 +105,10 @@
         "Write(/{workspace}/.masflow/prepared/*/base.json)",
         "Write(/{workspace}/.masflow/prepared/*/fingerprint.json)",
         "Bash(git push --force:*)",
-        "Bash(git reset --hard:*)"
+        "Bash(git reset --hard:*)",
+        "Bash(*masflow*board*migrate*--apply*)",
+        "Edit(/{workspace}/.masflow/cards/**)",
+        "Write(/{workspace}/.masflow/cards/**)"
       ]
     }
   }

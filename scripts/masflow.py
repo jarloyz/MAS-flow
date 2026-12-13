@@ -846,6 +846,7 @@ def record(ws: Workspace, agent: str, status: str, message: str, *, mode: str | 
 
     With `plan` the result goes to the prepared handoff of that story and the live handoff is never touched."""
     with state.locked(ws.state_dir):
+        state.check_event_log(ws.state_dir)
         return _record(ws, agent, status, message, mode, slice_id, slice_updates, updates, touch, extra, plan)
 
 
@@ -1579,6 +1580,7 @@ def cmd_board(ws: Workspace, args: argparse.Namespace) -> None:
         emit({"agent": "masflow", "status": "error", "summary": f"board module cannot be imported: {exc}",
               "data": {}, "handoff_log": "board: module import failed"})
         return
+    args.confirm = human_confirms
     result = boardcli.run(ws.state_dir, args)
     if isinstance(result, str):
         sys.stdout.write(result)
@@ -1700,10 +1702,13 @@ def main() -> None:
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
                  "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal,
                  "plan-check": cmd_plan_check, "plan-promote": cmd_plan_promote, "board": cmd_board}
-    if args.command in with_args:
-        with_args[args.command](ws, args)
-        return
-    {"sync": cmd_sync, "status": cmd_status, "check": cmd_check, "archive-story": cmd_archive}[args.command](ws)
+    try:
+        if args.command in with_args:
+            with_args[args.command](ws, args)
+            return
+        {"sync": cmd_sync, "status": cmd_status, "check": cmd_check, "archive-story": cmd_archive}[args.command](ws)
+    except state.EventLogError as exc:
+        refuse(f"events.jsonl refused: {exc}")
 
 
 if __name__ == "__main__":
