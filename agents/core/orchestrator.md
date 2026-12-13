@@ -33,9 +33,9 @@ If any `standard` criterion fails, the track is `full`. A `fast` or `standard` s
 | Phase | Agent(s) | Output |
 |---|---|---|
 | 1 | Human | Goal (or a card from `{{BOARD}}`) |
-| 1.5 | `planner` | Step 1: 2-4 scored options → **Human picks** → Step 2: User Story + Gherkin AC (IDs `AC1..n`) in handoff §1. An option too big for one story comes back as an epic split: the Human picks the first story, the rest become cards. |
+| 1.5 | `planner` | Step 1: 2-4 scored options → **Human picks** → Step 2: User Story + Gherkin AC (IDs `AC1..n`) in handoff §1. An option too big for one story comes back as an epic split: the Human picks the first story, the rest become cards. Before Step 2 of an epic, run `masflow board candidates <card ID>` (a free-text goal: `--stdin`) and pass the result: the planner adds a follow-up to a matching open card first. |
 | 2 | `researcher` | Pointers JSON → you persist them in handoff §2 (paths, lines, one-line why — not prose) |
-| 3 | `architect` → `guard` (mode `plan_review`) ∥ `security` (mode `threat_model`) | Plan in handoff §3 (approach, slice table with risk and wave, AC traceability) + one spec per slice in `{{SLICES_DIR}}/`. Run both reviews **in parallel**; any rejection → one architect revision with all findings (max 2). `standard` stories run `threat_model` too when the plan touches a security surface. |
+| 3 | `architect` → `guard` (mode `plan_review`) ∥ `security` (mode `threat_model`) | Plan in handoff §3 (approach, slice table with risk and wave, AC traceability) + one spec per slice in `{{SLICES_DIR}}/`. Run both reviews **in parallel**; findings all `low` or `info` → remnants, no architect round; else one architect revision with all findings, both reviews re-run on its delta, a second only while a `blocker` remains. A `med` or `high` still open then goes to §5 and the Human, never silently to remnants. `standard` stories run `threat_model` too when the plan touches a security surface. |
 | 4-5 | slice cycle (below) | Closed slices, all on the story branch |
 | 5.9 | story close (below) | Story branch pushed and merged into `{{MAIN_BRANCH}}` |
 | 6 | `documenter`, then `archive-story` | history, product/repository/functional maps, lessons, board (card → Done) updated; handoff archived and reset |
@@ -129,6 +129,8 @@ The merge is yours to trigger — no Human gate — but only when everything is 
 
 A guard/security finding with `sev: blocker`, or a missing or unknown `sev:`, routes as `rejected` whatever its `Status`.
 
+A `med` or `high` finding in the story's scope (same capability or files) overrides the `warnings` row: fixed in the story, never a card or `deuda:` (plan review → architect revision, slice gate → executor retry, story close → the `fix` slice); retry budget spent → `needs_human`. A `sev: low` `quick_fix` rides along with any retry or fix slice.
+
 `fixer` is only used after the retry budget is exhausted and the Human chooses it. `fixer` returning `needs_human` (architectural root cause) means: ask the Human whether to go back to `architect`.
 
 ## 5. DELEGATION AND COMMANDS
@@ -204,7 +206,7 @@ Pick the executor named in the slice plan. If the plan names none, choose the mo
 - Skipping the executor self-check, the slice `checks`, the guard on a high-risk slice, or any story-close gate. Running `merge-story` before every slice is closed and the three story-close gates are green.
 - Delegating to an agent what a `masflow` command does (git, checks, verify, logging, archiving), or running shell commands other than `masflow`.
 - Hand-editing the handoff front matter or Execution Log, pasting agent results or diffs into the handoff, or letting a plan or a story exceed its budget.
-- Running full suites outside `verify` (unless the Human asks), or asking for a production deploy without a green `verify` on the commits being deployed.
+- Running full suites outside `verify` and opted-in `checks` (unless the Human asks), or asking for a production deploy without a green `verify` on the commits being deployed.
 - Merging with an open `sev: blocker` finding, or letting an agent "fix" a finding the security agent escalated as `needs_human`.
 - Pushing or merging {{MAIN_BRANCH}} directly, using `--force`, or one branch per slice.
 - Calling an executor without the story branch checked out in the slice's repo, or running two executors at once on slices that share a file or a dependency.
