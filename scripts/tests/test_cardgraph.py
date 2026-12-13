@@ -81,6 +81,11 @@ class OverlapTest(unittest.TestCase):
         self.assertEqual(cardgraph.stem("src/foo.spec.ts"), "foo")
         self.assertEqual(cardgraph.stem("tests/test_bar.py"), "bar")
 
+    def test_footprint_normalises_and_drops_empty(self):
+        self.assertEqual(cardgraph.footprint({"files": " a/./b.py, ,c//d.py,,z.py "}), ["a/b.py", "c/d.py", "z.py"])
+        self.assertEqual(cardgraph.footprint({}), [])
+        self.assertEqual(cardgraph.footprint({"files": None}), [])
+
 
 if __name__ == "__main__":
     unittest.main()

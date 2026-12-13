@@ -131,11 +131,16 @@ def _match(left: str, right: str) -> bool:
     return stem_left is not None and stem_left == stem(right)
 
 
+def footprint(fields: dict) -> list[str]:
+    """The normalised `files` entries of a card's fields, in input order; empty tokens are dropped."""
+    return [posixpath.normpath(token) for token in _tokens((fields or {}).get("files"))]
+
+
 def overlaps(cards: list[dict]) -> list[dict]:
     """Per pair of cards, the path pairs that name the same file."""
     entries: dict[str, list[str]] = {}
     for card in cards:
-        files = [posixpath.normpath(token) for token in _tokens((card.get("fields") or {}).get("files"))]
+        files = footprint(card.get("fields") or {})
         if files:
             entries[card["id"]] = files
     result: list[dict] = []
