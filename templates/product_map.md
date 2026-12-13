@@ -18,4 +18,5 @@
 - **Data & integrations:** tables/collections/external services it depends on.
 - **Stories:** HU-XXX, HU-YYY · **Docs/plans:** links.
 - **Gaps & risks:** known missing pieces (link board items).
+- **Debt:** one sub-bullet per remnant: `deuda: <text> · sev: low · from <STORY>`. A backticked path in debt text must exist (`map_drift`).
 -->
