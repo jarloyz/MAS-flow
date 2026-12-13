@@ -834,9 +834,9 @@ def cmd_related_tests(ws: Workspace, args: argparse.Namespace) -> None:
 
 # --------------------------------------------------------------------------- pipeline commands (no model needed)
 
-def emit(result: dict) -> None:
+def emit(result: dict, ascii_only: bool = False) -> None:
     """Print a result envelope and exit with a code the caller can branch on."""
-    print(json.dumps(result, indent=2, ensure_ascii=False))
+    print(json.dumps(result, indent=2, ensure_ascii=ascii_only))
     sys.exit(EXIT_CODES.get(result.get("status"), 1))
 
 
@@ -1618,7 +1618,7 @@ def cmd_board(ws: Workspace, args: argparse.Namespace) -> None:
     if isinstance(result, str):
         sys.stdout.write(result)
         return
-    emit(result)
+    emit(result, ascii_only=args.board_command == "candidates")
 
 
 def cmd_intake(ws: Workspace, args: argparse.Namespace) -> None:
