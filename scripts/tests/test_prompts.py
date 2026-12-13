@@ -325,6 +325,50 @@ class ProtocolConsistencyTest(unittest.TestCase):
         config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
         self.assertEqual(config["budgets"], state.DEFAULT_BUDGETS)
 
+    def test_config_template_documents_full_per_slice_off(self):
+        config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
+        self.assertIs(config["projects"][0]["tests"]["full_per_slice"], False)
+        docs = (masflow.MASFLOW_DIR / "docs" / "claude_code.md").read_text(encoding="utf-8")
+        lines = [line for line in docs.splitlines()
+                 if "`tests.full_per_slice`" in line and "false" in line and "`masflow.py check`" in line]
+        self.assertEqual(len(lines), 1)
+        self.assertIn('"full_per_slice": false', docs)
+
+    def test_config_template_keeps_permissions_and_command_guard(self):
+        allow = [
+            "Bash({masflow} status:*)", "Bash({masflow} check:*)", "Bash({masflow} stats:*)", "Bash({masflow} log:*)",
+            "Bash({masflow} related-tests:*)", "Bash({masflow} checks:*)", "Bash({masflow} git create-branch:*)",
+            "Bash({masflow} git commit-slice:*)", "Bash({masflow} git rollback-slice:*)",
+            "Bash({masflow} git push-branch:*)", "Bash({masflow} git merge-story:*)", "Bash({masflow} verify:*)",
+            "Bash({masflow} archive-story:*)", "Bash({masflow} hygiene)", "Bash({masflow} hygiene --json)",
+            "Bash({masflow} plan-base:*)", "Bash({masflow} plan-seal:*)", "Bash(git status:*)", "Bash(git diff:*)",
+            "Bash(git log:*)", "Bash(git show:*)",
+        ]
+        deny = [
+            "Bash({masflow} verify --accept-baseline:*)", "Bash(*masflow* hygiene-accept*)",
+            "Bash(*masflow* hygiene-override*)", "Edit(/{workspace}/.masflow/hygiene_baseline.json)",
+            "Write(/{workspace}/.masflow/hygiene_baseline.json)", "Edit(/{workspace}/.masflow/board_snapshot.json)",
+            "Write(/{workspace}/.masflow/board_snapshot.json)", "Edit(/{workspace}/.masflow/prepared/*/base.json)",
+            "Edit(/{workspace}/.masflow/prepared/*/fingerprint.json)",
+            "Write(/{workspace}/.masflow/prepared/*/base.json)",
+            "Write(/{workspace}/.masflow/prepared/*/fingerprint.json)", "Bash(git push --force:*)",
+            "Bash(git reset --hard:*)", "Bash(*masflow*board*migrate*--apply*)",
+            "Edit(/{workspace}/.masflow/cards/**)", "Write(/{workspace}/.masflow/cards/**)",
+        ]
+        config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(len(allow), 21)
+        self.assertEqual(len(deny), 16)
+        self.assertEqual(config["claude_code"]["permissions"]["allow"], allow)
+        self.assertEqual(config["claude_code"]["permissions"]["deny"], deny)
+        self.assertEqual(config["command_guard"], {"blocked": [], "hint": ""})
+        project = config["projects"][0]
+        self.assertEqual({k: v for k, v in project.items() if k != "tests"}, {
+            "name": "app", "path": ".", "description": "Main application.", "notes": [],
+            "checks": [], "slice_checks": [], "acceptance": []})
+        self.assertEqual({k: v for k, v in project["tests"].items() if k != "full_per_slice"}, {
+            "preflight": [], "full": "cd {project} && npm test", "file": "cd {project} && npm test -- {file}",
+            "filter": "cd {project} && npm test -- -t \"{filter}\""})
+
     def test_prompts_stay_small(self):
         # a prompt is read on every run of its agent: keep each core file under its limit
         self.assertEqual(PROMPT_LIMITS, {"orchestrator.md": 20480})
