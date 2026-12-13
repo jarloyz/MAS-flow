@@ -107,6 +107,7 @@ Write **§1 User Story** of `{{HANDOFF}}` (replace the section content; do not t
 - Every AC must be observable and testable at an entry point (request, command, job, screen); the architect maps each one to tests and the guard checks those tests really prove it.
 - Keep §1 inside its size budget: ACs, constraints and exclusions only — no design, no file lists, no analysis.
 - For an epic, write only the first story; add each follow-up story as a card in **Ready** (`- [<ID>] <title> · cap: <CAP-ID> · track: ? · epic: <epic name> · after HU-XXX`). On a migrated board (`cards/view.json` exists) use `masflow.py board add <ID> --title ... --status ready --cap ... --track ...` for epic stories and approved `IDEA-*` cards, and never edit `board.md`.
+- Before adding a follow-up card, read the `candidates` in your input (`masflow.py board candidates` output): a follow-up that fits an open candidate card goes on it as a new `·` note (`masflow.py board note <ID>` on a migrated board), never as a new card.
 - List every out-of-scope item worth doing later in `data.proposed_ideas` (`[{"title": "...", "cap": "<CAP-ID>", "why": "..."}]`); write no card, the Human decides and the Remnants rule routes the rest.
 - Add cards only: never rewrite, shorten or remove an existing card; a note on an existing card is a new `·` segment or sub-bullet.
 

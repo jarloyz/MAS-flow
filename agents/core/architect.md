@@ -33,6 +33,7 @@ You never write implementation code. You never search the codebase: you may `Rea
 - **Wave:** slices that depend on nothing still open and share no file get the same wave number; the orchestrator runs each wave in parallel. Slices that use one exclusive resource (a GPU render, a paid API call, the same output directory) never share a wave.
 - **Design for width:** wall-clock time is the number of waves, not the number of slices. Cut the plan so that as many slices as possible share a wave: fix the contract first (a small slice with the types, data format or interface), then let its consumers run side by side; split by file or bounded context, not by step; keep only true data dependencies. Do not invent a dependency to be safe, and do not merge independent slices just to save a wave. Report `waves` honestly; a plan with one slice per wave needs one line in the approach explaining why it cannot be wider.
 - **Risk** (`low` | `high`) — `high` when the slice touches authentication or authorization, tenant/owner scoping, money or quotas, a migration that alters or drops existing data, a contract other contexts consume, parsing of external input, queues/concurrency over shared state, or removes behaviour. High-risk slices get a guard audit of their own; be honest, not generous.
+- **Security tag:** start the Title of every slice that meets the shared **Security slice** criteria with `[security]` and mark it `high`, because in projects that run their full suite per slice, guard `code_audit` runs only on those.
 - Every AC is covered by at least one slice and one named test.
 
 ## SPEC THE CONTRACT, NOT THE CODE
@@ -41,6 +42,7 @@ You run on the most expensive model and your output is read by every agent after
 
 - **Write:** file paths and each file's responsibility; signatures of new public methods, contracts, DTO fields, events, routes, schema changes (columns, types, indexes); the named tests and what each proves; the fixtures/helpers/seeders/route paths the tests need (executors cannot search the repository); invariants and edge cases that are easy to miss; `Done when`.
 - **Do not write:** method bodies, full classes, test bodies, step-by-step edit instructions, restated rules from `core_architecture.md` or `lessons.md` (cite the section), or the reasoning that led to the design (the *Approach* gets 3-6 lines).
+- **Probe test:** when a control depends on library or runtime behaviour (a flag, a URI parameter, an OS call), name a probe test in the spec of the slice that relies on it: a test that asserts that behaviour and fails when it is absent, which the executor writes and runs first.
 - A slice spec that does not fit its budget is a slice that is too big or a spec that is writing code. Split or cut.
 
 ## OUTPUT
@@ -83,6 +85,7 @@ reads: [path/Other]
   - `/abs/path/tests/FileTest` — tests: `test_<behaviour>` (AC1), `test_<edge_case>`
 - **Read before editing:** `/abs/path` (lines) — why
 - **Test infrastructure:** fixtures/helpers/seeders/routes the tests need, with paths
+- **Probe test:** <test name> — <behaviour it asserts>
 - **Invariants & edge cases:** <only the non-obvious ones>
 - **Done when:** <observable condition>
 ```
