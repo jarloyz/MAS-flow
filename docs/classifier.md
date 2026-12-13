@@ -1,6 +1,6 @@
 # Classifier — design
 
-Status: draft design, not built. Written 2026-12-12 from a Bajo los Titanes session (PR #9), revised the same day after two trial runs (§10) and with a card storage and index proposal (§11). It will be added as a note to `MASFLOW-CARD-LIFECYCLE` (mudrais board) once `MASFLOW-PLAN-PROMOTE` closes; review this draft against how PLAN-PROMOTE ended before that.
+Status: draft design, not built. Written 2026-12-12 from a Bajo los Titanes session (PR #9), revised the same day after two trial runs (§10), with a card storage and index proposal (§11) and with enrichment by cheap agents before classifying (§6). It will be added as a note to `MASFLOW-CARD-LIFECYCLE` (mudrais board) once `MASFLOW-PLAN-PROMOTE` closes; review this draft against how PLAN-PROMOTE ended before that.
 
 Related cards (mudrais board): `MASFLOW-CARD-LIFECYCLE` covers the same problem from the closing side (one `<STORY>-FOLLOWUPS` card per story, `closes:` list, `/masflow triage`, planner backlog linking in its item 6); this design adds sizing that decides whether the architect runs, dependency ordering, footprints from the maps and batch runs. `MASFLOW-PLAN-LANES` computes a conflict graph between prepared plans (writes ∩ writes, writes ∩ reads); the footprint overlap of §6 should share that code.
 
@@ -26,7 +26,7 @@ Non-goals: ordering slices inside a story (the architect's job); estimating time
 
 **Entrada.** A new board section above Inbox for raw, unclassified text. Writing there costs nothing. Ideas from the Human, remnants from the documenter at story close and findings from gates land there.
 
-**Footprint (huella).** What a card would touch: its capability (`cap:`) and the files or functions (`files:`). Derived from `repository_map.md`, `functional_map.md` and `product_map.md`, never from searching code. A card without `cap:` gets one from the classifier.
+**Footprint (huella).** What a card would touch: its capability (`cap:`) and the files or functions (`files:`), with the commit it was read at (`huella: <sha>`). Cheap agents fill it before the classifier runs (§6, Enrichment): the documenter for the remnants it writes, the researcher in one batch call for the rest. The classifier itself never searches code; it reads the footprints. A card without `cap:` gets one from the classifier.
 
 **Phase (fase).** The project's stage a card belongs to (e.g. foundations, cut, polish). The classifier assigns it when the card has none. A card without a phase that blocks nothing goes after the foundations.
 
@@ -56,7 +56,7 @@ Non-goals: ordering slices inside a story (the architect's job); estimating time
 Card fields added (existing `cap:`, `track:`, `after:`, `fase:` stay):
 
 ```
-· grupo: <name> · tamaño: S|M|L · prio: <n> · bloquea: <IDs> · files: <paths or globs> · espera: humano|<condition> · toca: config · clasificado: <YYYY-MM-DD>
+· grupo: <name> · tamaño: S|M|L · prio: <n> · bloquea: <IDs> · files: <paths or globs> · huella: <short sha> · espera: humano|<condition> · toca: config · clasificado: <YYYY-MM-DD>
 ```
 
 `toca: config` marks a card that edits a file only the Human may approve (e.g. `masflow.config.json`), so the orchestrator asks before the story starts, not during execution.
@@ -91,13 +91,28 @@ Every group carries a one-line reason naming the rule that placed it.
 
 **`masflow.py intake`** (script, no model). Reads `board.md`; returns JSON: the cards of Entrada and the open columns, the dependency graph, cycles, footprint overlaps between cards that have `files:`, the cards without `clasificado:`, cards whose text matches a done marker ("falta mover a Done", a commit sha with "hecho"), and for each card the path of its `board_archive/<ID>.md` when one exists, linked or not.
 
-**`classifier` agent** (sonnet; tools: Read). Input: the intake JSON plus the three maps and `lessons.md`. It never searches code. Output in `data`: Human sessions; per card its footprint, phase, capability when missing, group, size, state, dependencies it infers (with the text that implies them), priority and reason; merges (card absorbed into another, as a `· absorbe <ID>` note); cards to close with evidence; cards to move to debt. Returns `needs_info` with the area names when a footprint cannot be derived from the maps; the orchestrator then runs `researcher` mode `survey` for those areas only and calls the classifier again.
+**Enrichment (cheap agents fill the footprint first).** Grouping is only as good as the footprints: the prototype (§11) groups well on `files:` and poorly on prose, worst across languages. So the expensive steps read footprints that cheap agents wrote:
+
+| When | Agent | What it writes | Extra cost |
+|---|---|---|---|
+| Story close (Phase 6) | documenter (sonnet) | every remnant card it writes to Entrada carries `cap:`, `files:` and `huella:`, taken from the story diff it already holds | near zero |
+| An idea arrives | nobody | the raw text, in Entrada | zero |
+| `/masflow classify`, before the classifier | researcher (haiku), mode `footprint` | one call for **all** cards that lack `files:` or whose `huella:` is older than the files they name changed: 2-5 paths or functions per card, from the maps first, grep only for what the maps miss | one cheap call per batch |
+| Phase 2 of the story | researcher (story) | starts from the group's footprints and refreshes them (`git diff <huella>..HEAD` on those files) instead of searching from scratch | lower than today |
+
+Rules:
+
+- Batch, never per idea: an agent call has a fixed start-up cost, so ten cards cost about what one does, and many ideas are merged or dropped before anyone works on them.
+- The researcher returns data only; `intake --apply` writes the fields, so the board keeps one writer path. Mode `footprint` returns `{card, cap, files, confidence, why}` per card and `unknown` instead of guessing; an `unknown` card stays in Entrada for the Human.
+- A footprint is a hint, never a plan: the story researcher revalidates it against `huella:` and returns `needs_human` when the real footprint differs (§8).
+
+**`classifier` agent** (sonnet; tools: Read). Input: the intake JSON (with the enriched footprints) plus the three maps and `lessons.md`. It never searches code. Output in `data`: Human sessions; per card its footprint, phase, capability when missing, group, size, state, dependencies it infers (with the text that implies them), priority and reason; merges (card absorbed into another, as a `· absorbe <ID>` note); cards to close with evidence; cards to move to debt. Returns `needs_info` with the area names when a footprint is still `unknown` after enrichment and the maps do not cover it; the orchestrator then runs `researcher` mode `survey` for those areas only and calls the classifier again.
 
 **`masflow.py intake --apply <proposal.json>`** (script). Validates the proposal (no cycle, no card before what blocks it, no card text lost: full text archived in `board_archive/` before any card is shortened or merged), shows the new order, and only after the Human's approval rewrites Ready and Inbox.
 
 ## 7. Command and triggers
 
-`/masflow classify` runs: `intake` → `classifier` → one Human question (approve | adjust | pin a card) → `intake --apply`.
+`/masflow classify` runs: `intake` → `researcher` mode `footprint` (only if some card lacks a fresh footprint) → `classifier` → one Human question (approve | adjust | pin a card) → `intake --apply`.
 
 Triggers:
 
@@ -105,14 +120,15 @@ Triggers:
 - `/masflow <card>` on a card without `clasificado:` refuses to start and runs `classify` first.
 - Whenever the Human asks, e.g. after a batch of ideas.
 
-Cost: one sonnet call per batch, plus a survey only for unmapped areas (trial: ~66k tokens, 6 tool calls, under 2 minutes for 32 cards).
+Cost: at most one haiku call (enrichment) and one sonnet call per batch, plus a survey only for areas still unknown (trial: ~66k tokens, 6 tool calls, under 2 minutes for 32 cards).
 
 ## 8. Changes to existing roles
 
 - **Planner:** stops assigning the track and splitting epics (the classifier did). Writes options only for size L; for M it writes the story and criteria directly.
-- **Documenter:** at story close writes remnants to Entrada, not as Inbox cards.
+- **Documenter:** at story close writes remnants to Entrada, not as Inbox cards, each with `cap:`, `files:` and `huella:` from the story diff (§6, Enrichment).
 - **Guard and security:** each finding they want tracked carries an explicit severity; findings marked `optional` or `low` are written as `· deuda: <CAP-ID>` and go to a per-capability debt list (`product_map.md`, under the capability) instead of a card. The classifier never guesses "optional" from prose; it pulls debt into a group only when the group touches those files.
-- **Researcher (story):** starts from the group's footprint. When the real footprint differs (a file outside it, a missing dependency), it returns `needs_human` naming the gap: the group goes back to `classify` instead of growing silently.
+- **Researcher (mode `footprint`, new):** batch footprints for cards without one (§6). Read-only, haiku, maps first.
+- **Researcher (story):** starts from the group's footprint and refreshes it from `huella:` to HEAD. When the real footprint differs (a file outside it, a missing dependency), it returns `needs_human` naming the gap: the group goes back to `classify` instead of growing silently.
 - **Orchestrator:** new `classify` command and the triggers above; the `fast` track's slice spec is copied from the footprint; asks the Human before starting a card marked `toca: config`.
 - **Board header and `hygiene`:** the Entrada section, the new fields and states, and a rule that an open card in Ready has `clasificado:`.
 - **Maps (documenter, mode `map`):** must cover tooling and engine configuration too (scripts, config files, engine settings, camera and render pipeline), or every card touching them triggers a survey (trial: the camera, Jolt settings, render/LOD and `masflow.py` were not derivable).
@@ -219,4 +235,5 @@ Found in the second run, to settle when it is built:
 - **Process cost in priority.** A card that removes recurring friction from the pipeline (CHECK-1: about 3 Human interruptions per story) ranks last under §5. Either add a rule "removes recurring pipeline cost" after rule 1, or rely on rule 4 (Human pin).
 - **Severity field and migration.** §8 forbids guessing severity, but existing cards say "opcional" or "residual" in prose. Add `sev: low|med|high` to cards and a one-time migration that maps the old prose, reviewed by the Human.
 - **Provisional size.** The agent part of an `espera: humano` card cannot be sized before the Human's input (BLT-4, BLT-12): allow `tamaño: ?` that blocks the start until classified again.
+- **Enrichment threshold.** When the batch is large (e.g. a first run over 200 cards), split the `footprint` call per capability so each call reads one map area; and whether a footprint older than N stories is refreshed even if its files did not change.
 - Minor: whether `after: <story>` of an epic means the closed story or the whole epic; whether two same-phase cards where one is `after` the other may be grouped; whether migrating existing behaviour to an existing pattern counts as a "new capability"; which files besides `masflow.config.json` count for `toca: config` (engine project file, MAS-Flow scripts).
