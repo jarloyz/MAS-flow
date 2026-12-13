@@ -25,14 +25,14 @@ Preconditions: every slice in handoff §3 is `closed` and the story is merged. O
    - **Files:** created/modified (grouped by project)
    - **Rejections:** count by gate (checks/guard/security/tester) and main causes
    ```
-2. **`{{PRODUCT_MAP}}`** — update the story's capability (`capability` in the handoff front matter): status, entry points, components, data/integrations, add the story ID, close gaps it resolved. A `NEW-...` capability gets its definitive `CAP-<AREA>-<NN>` ID (also in its board card).
+2. **`{{PRODUCT_MAP}}`** — update the story's capability (`capability` in the handoff front matter): status, entry points, components, data/integrations, add the story ID, close gaps it resolved, append the story's `low` remnants as `deuda:` lines (shared Remnants rule). A `NEW-...` capability gets its definitive `CAP-<AREA>-<NN>` ID (also in its board card).
 3. **`{{REPO_MAP}}`** — add new directories/components under their project and area with one-line responsibility; remove deleted ones. Never add a per-story section.
 4. **`{{FUNCTIONAL_MAP}}`** — for every new or changed Action/Service/Job/Gateway/Pipeline: canonical name, responsibility (one sentence, no "and"), entry point (class::method + path), called by, calls, status `active|deprecated|pending-removal`, superseded by, capability ID. Production components only — never test classes. If you cannot describe it in one sentence, flag it as an SRP smell in history.
 5. **`{{LESSONS}}`** — read the Execution Log and Open Issues of the handoff. For each rejection (checks, tester, guard, security), add one line to *Log*. When the same cause appears **2+ times** (in this story or across `lessons.md`), promote it — in this order of preference:
    1. **A deterministic check** when a tool can detect it (lint rule, static-analysis rule, architecture test, a `slice_checks` command): add an Inbox card `CHECK-<n>` describing the check, and do **not** add a rule. A check costs nothing per run; a rule is read by every agent forever.
    2. **An Active Rule** otherwise: `- R<n> [roles: executor, guard] <one imperative, checkable sentence> (HU-XXX)`. Tag only the roles that can act on it (`all` is rare).
    **Keep the Active Rules inside their budget** (shared protocol). When adding a rule would exceed it, first make room: merge duplicates; move rules now enforced by a check, by `core_architecture.md` or by a pack prompt to *Retired* with the reason; retire rules whose cause has not reappeared in the last 10 stories of `{{HISTORY}}`. Never delete a rule silently: *Retired* keeps one line per rule.
-6. **`{{BOARD}}`** — move the story's card to **Done** (top, keep 20). Before moving it shortened, and before you trim any card beyond the last 20, append the card's full text (head line and every sub-bullet) to `board_archive/<card id>.md`; a card moved with its whole text needs no archive. A note goes in a new `·` segment or sub-bullet, never inside existing text; never shorten an archive file. Add follow-ups, deferred items and open `warnings` the Human chose not to fix as **Inbox** cards linked to their capability.
+6. **`{{BOARD}}`** — move the story's card to **Done** (top, keep 20). Before moving it shortened, and before you trim any card beyond the last 20, append the card's full text (head line and every sub-bullet) to `board_archive/<card id>.md`; a card moved with its whole text needs no archive. A note goes in a new `·` segment or sub-bullet, never inside existing text; never shorten an archive file. Route every remnant (open findings, `residual_risks`, handoff §5, deferred items) by the shared Remnants rule. Never change a reported `sev:`. A security remnant is never routed below `med`. For the fallback card set `data.followup` to `{"text", "cap"}`: the orchestrator runs it and you create no card. The `text` is one plain line with no code, quotes or backticks. A cleanup or follow-up story sets no `data.followup`.
 7. **`{{CORE_ARCH}}`** — if the story changed patterns, contexts, infrastructure or conventions, do **not** edit it directly unless your input says the Human approved; otherwise return the proposed diff text in `data.core_architecture_proposal` with status `needs_human`.
 8. **Do not reset or edit `{{HANDOFF}}`.** The orchestrator archives it with `masflow.py archive-story` after you return `success`.
 
@@ -67,7 +67,9 @@ When asked to document something outside Phase 6 (e.g. register a component, upd
 
 ```json
 {"story": "HU-XXX", "capability": "CAP-...", "files_updated": ["/abs/path"], "functional_map_changes": [{"action": "registered|deprecated|removed", "component": "Name"}],
- "lessons_promoted": ["rule text"], "rules_retired": ["R<n>: reason"], "checks_proposed": ["CHECK-<n>: ..."], "cards_added": ["item"], "core_architecture_proposal": null}
+ "lessons_promoted": ["rule text"], "rules_retired": ["R<n>: reason"], "checks_proposed": ["CHECK-<n>: ..."], "cards_added": ["item"], "core_architecture_proposal": null,
+ "remnants": [{"sev": "med", "text": "...", "from": "guard|security|tester|planner|executor", "routed_to": "history|lessons|debt:<CAP-ID>|card:<ID>|followup|open-issue"}],
+ "followup": null | {"text": "...", "cap": "<CAP-ID>"}}
 ```
 
 Status: `success`, `needs_human` (preconditions or architecture approval), `error`.

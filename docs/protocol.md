@@ -12,7 +12,7 @@ All state lives in the project's state directory (default `.masflow/`). It is pl
 | `slices/slice-<id>.md` | The spec of one slice (contracts, files, named tests, done-when) | architect |
 | `core_architecture.md` | Architecture contract: stack, patterns, contexts, conventions | documenter, with Human approval |
 | `product_map.md` | What the product does: areas → capabilities (`CAP-<AREA>-<NN>`), status, entry points, components, stories | documenter |
-| `board.md` | Task flow: Inbox → Ready → In Progress → Blocked → Done (WIP 1) | planner/documenter add · Human prioritizes · orchestrator starts/blocks · documenter closes. Open cards carry `track:`; follow-up cards (`from <story>` / `after <story>`) also `cap:`; Blocked cards carry `owner:`, `next:`, `review: <date>` |
+| `board.md` | Task flow: Inbox → Ready → In Progress → Blocked → Done (WIP 1) | documenter adds `CHECK-<n>`, escape and map-gap cards; planner adds epic stories to Ready and `IDEA-*` only after Human approval · Human prioritizes · orchestrator starts/blocks · documenter closes. Open cards carry `track:`; follow-up cards (`from <story>` / `after <story>`) also `cap:`; Blocked cards carry `owner:`, `next:`, `review: <date>` |
 | `repository_map.md` | Where things live, by project and area | documenter |
 | `functional_map.md` | One entry per canonical component (what does X / where is X) — prevents duplicate implementations | documenter |
 | `lessons.md` | **Active Rules** (binding, scoped by role), **Escapes** (defects no gate caught), retired rules, rejection log | documenter |
@@ -24,6 +24,8 @@ All state lives in the project's state directory (default `.masflow/`). It is pl
 | `board_archive/<card id>.md` | Full text of a card that was shortened, moved to Done shortened or trimmed from Done. Appended BEFORE the board edit; never shortened afterwards | whoever edits the card |
 | `handoff.parked-<ID>.md`, `parked/<ID>/slice-*.md` | A story set aside on a Human decision. One without an open card is a hygiene finding; with an open card, the story's branch is not an `unmerged_branch` finding (reported again once the card is closed or the file is gone) | orchestrator (no command writes them) |
 | `archive/<story>/` | Handoff and slice specs of closed stories | `masflow.py archive-story` |
+
+**Remnants.** What a story leaves behind carries `sev: blocker|high|med|low|info`. `blocker` is the only value a gate rejects on. Routing: `high` and `med` are inherited as a new `·` segment on the open card of the same capability or files, else on the next `plan.md` card, else on one `<STORY>-FOLLOWUPS` card (`masflow.py board followup`); `low` goes to the capability's `deuda:` list in `product_map.md`; `info` goes to history or lessons. No free `IDEA-*` or `-FOLLOWUPS` cards. The canonical text is in [`agents/core/_shared.md`](../agents/core/_shared.md).
 
 **Single writer per region** is what makes the system stateless and safe: any agent can be re-run from scratch because the orchestrator persists every result before the next delegation. For the same reason the orchestrator session is disposable: one session per story.
 
