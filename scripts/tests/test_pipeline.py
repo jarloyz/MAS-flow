@@ -591,6 +591,80 @@ class CliTest(CliCase):
         code, output = self.run_cli("check")
         self.assertEqual(code, 0, output)
 
+    def _set_config(self, **changes) -> None:
+        config_file = self.root / "masflow.config.json"
+        config = json.loads(config_file.read_text(encoding="utf-8"))
+        for key, value in changes.items():
+            if value is None:
+                config.pop(key, None)
+            else:
+                config[key] = value
+        config_file.write_text(json.dumps(config), encoding="utf-8")
+
+    def _state_tree(self) -> dict[str, bytes]:
+        state_dir = self.root / ".masflow"
+        return {str(p.relative_to(state_dir)): p.read_bytes() if p.is_file() else b""
+                for p in sorted(state_dir.rglob("*"))}
+
+    def test_check_reports_bad_phases(self):
+        for bad in (["a", "a"], "a", []):
+            self._set_config(phases=bad)
+            code, output = self.run_cli("check")
+            self.assertEqual(code, 1, bad)
+            self.assertIn("config.phases:", output)
+        self._set_config(phases=["a", "b"])
+        code, output = self.run_cli("check")
+        self.assertEqual(code, 0, output)
+        self._set_config(phases=None)
+        code, output = self.run_cli("check")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("config.phases", output)
+
+    def test_board_set_phase_uses_config_phases(self):
+        self._set_config(phases=["cut"])
+        self.assertEqual(self.run_cli("board", "add", "C-1", "--title", "T")[0], 0)
+        card = self.root / ".masflow" / "cards" / "C-1.md"
+        code, output = self.run_cli("board", "set", "C-1", "phase=cut")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(output)["status"], "success")
+        before = card.read_bytes()
+        code, output = self.run_cli("board", "set", "C-1", "phase=polish")
+        self.assertEqual(code, 2, output)
+        self.assertEqual(json.loads(output)["status"], "rejected")
+        self.assertEqual(card.read_bytes(), before)
+        self._set_config(phases=None)
+        code, output = self.run_cli("board", "set", "C-1", "phase=cut")
+        self.assertEqual(code, 2, output)
+
+    def test_intake_cli_unmigrated_needs_human(self):
+        before = self._state_tree()
+        code, output = self.run_cli("intake")
+        self.assertEqual(code, 3, output)
+        self.assertEqual(json.loads(output)["status"], "needs_human")
+        self.assertEqual(self._state_tree(), before)
+        self.assertFalse((self.root / ".masflow" / "cards").exists())
+
+    def test_intake_cli_migrated_success_read_only(self):
+        import cardstore
+        cards = self.root / ".masflow" / "cards"
+        cards.mkdir()
+        (cards / "view.json").write_text("{}", encoding="utf-8")
+        (cards / "C-1.md").write_text(cardstore.format_card("C-1", "T", "ready", {}), encoding="utf-8")
+        before = self._state_tree()
+        code, output = self.run_cli("intake")
+        self.assertEqual(code, 0, output)
+        envelope = json.loads(output)
+        self.assertEqual(envelope["status"], "success")
+        self.assertEqual([c["id"] for c in envelope["data"]["cards"]], ["C-1"])
+        self.assertEqual(self._state_tree(), before)
+
+    def test_template_config_phases_are_valid(self):
+        import cardfields
+        template = json.loads((Path(masflow.__file__).resolve().parent.parent / "templates" / "masflow.config.json")
+                              .read_text(encoding="utf-8"))
+        self.assertEqual(template["phases"], ["foundations", "cut", "polish"])
+        self.assertEqual(cardfields.phases_problems(template["phases"]), [])
+
     def test_log_rejects_unknown_keys_and_statuses(self):
         self.assertEqual(self.run_cli("log", "--agent", "x", "--status", "success", "--message", "m", "--set", "colour=red")[0], 1)
         self.assertEqual(self.run_cli("log", "--agent", "x", "--status", "done", "--message", "m")[0], 2)

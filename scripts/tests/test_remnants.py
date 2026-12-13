@@ -132,6 +132,14 @@ class RoleRoutingTest(unittest.TestCase):
     def test_followup_text_is_plain(self):
         self.assertTrue(sentences_with(self.phase6, "one plain line", "quotes", "backticks"))
 
+    def test_orchestrator_passes_followup_sev(self):
+        orchestrator = core_text("orchestrator.md")
+        self.assertTrue(sentences_with(orchestrator, "board followup", "--sev"))
+
+    def test_documenter_followup_carries_sev(self):
+        self.assertIn('"sev": "high|med"', self.result)
+        self.assertTrue(sentences_with(self.phase6, "`data.followup`", "sev"))
+
 
 ROUTING_NEEDLES = (
     "else on the next card of the `plan.md` queue",

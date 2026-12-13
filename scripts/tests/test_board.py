@@ -147,6 +147,69 @@ class SetTests(BoardTestCase):
         self.assertEqual(self.store.read("A-1")[1].title, "a=b · c")
 
 
+class ClassifierSetTests(BoardTestCase):
+    def raw(self, card_id: str = "A-1") -> bytes:
+        return self.live(card_id).read_bytes()
+
+    def test_set_sev_valid_stored_invalid_rejected(self) -> None:
+        self.add()
+        self.assertEqual(board.set_field(self.store, "A-1", "sev=high")["status"], "success")
+        self.assertEqual(board.query(self.store, fields=["id", "sev"])["data"]["cards"],
+                         [{"id": "A-1", "sev": "high"}])
+        before = self.raw()
+        for assignment in ("sev=bad", "sev=", "sev=a · b"):
+            with self.subTest(assignment=assignment):
+                self.assert_no_write(board.set_field(self.store, "A-1", assignment))
+        self.assertEqual(self.raw(), before)
+
+    def test_set_phase_only_from_phases(self) -> None:
+        self.add()
+        result = board.set_field(self.store, "A-1", "phase=cut", phases=["cut", "ship"])
+        self.assertEqual(result["status"], "success", result)
+        before = self.raw()
+        for phases in (["ship"], None, "x"):
+            with self.subTest(phases=phases):
+                self.assert_no_write(board.set_field(self.store, "A-1", "phase=cut", phases=phases))
+        self.assertEqual(self.raw(), before)
+
+    def test_set_blocks_existing_ids_only(self) -> None:
+        self.add("A-1")
+        self.add("B-1")
+        self.add("C-1")
+        board.close(self.store, "C-1", day=DAY)
+        before = self.raw()
+        for assignment in ("blocks=NOPE", "blocks=A-1", "blocks=B-1,B-1"):
+            with self.subTest(assignment=assignment):
+                self.assert_no_write(board.set_field(self.store, "A-1", assignment))
+        self.assertEqual(self.raw(), before)
+        result = board.set_field(self.store, "A-1", "blocks=B-1, C-1")
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(self.store.read("A-1")[1].fields["blocks"], "B-1, C-1")
+
+    def test_set_keeps_unknown_keys_byte_for_byte(self) -> None:
+        self.add("A-1", "T", cap="CAP-X-01")
+        path = self.live()
+        lines = path.read_text().split("\n")
+        lines.insert(1, "foo: 'a b'")
+        lines.insert(2, "# a comment")
+        path.write_text("\n".join(lines))
+        old = path.read_text().split("\n")
+        self.assertEqual(board.set_field(self.store, "A-1", "prio=2")["status"], "success")
+        new = path.read_text().split("\n")
+        self.assertIn("foo: 'a b'", new)
+        self.assertIn("# a comment", new)
+        diff = [line for line in new if line not in old]
+        self.assertEqual(diff, ["prio: 2"])
+        self.assertEqual([line for line in old if line not in new], [])
+
+    def test_add_validates_classifier_fields(self) -> None:
+        result = board.add(self.store, "A-1", "T", {"sev": "bad"}, day=DAY)
+        self.assert_no_write(result)
+        self.assertFalse((self.tmp / "cards").exists())
+        ok = board.add(self.store, "A-1", "T", {"sev": "high", "prio": "3"}, day=DAY)
+        self.assertEqual(ok["status"], "success", ok)
+
+
 class MoveCloseTests(BoardTestCase):
     def test_move_changes_status_and_notes_it(self) -> None:
         self.add()
@@ -406,10 +469,10 @@ class CloseEvidenceTests(BoardTestCase):
 
 class FollowupTests(BoardTestCase):
     def test_followup_creates_then_appends(self) -> None:
-        first = board.followup(self.store, "HU-1", "T1", {"cap": "CAP-X-01"}, day=DAY)
+        first = board.followup(self.store, "HU-1", "T1", {"cap": "CAP-X-01"}, day=DAY, sev="med")
         self.assertEqual(first["status"], "success", first)
         self.assertEqual(first["data"]["written"], [str(self.live("HU-1-FOLLOWUPS"))])
-        second = board.followup(self.store, "HU-1", "T2", {"cap": "CAP-X-01"}, day=DAY)
+        second = board.followup(self.store, "HU-1", "T2", {"cap": "CAP-X-01"}, day=DAY, sev="med")
         self.assertEqual(second["status"], "success", second)
         card = self.store.read("HU-1-FOLLOWUPS")[1]
         self.assertEqual(card.status, "inbox")
@@ -427,39 +490,61 @@ class FollowupTests(BoardTestCase):
             real(store, card_id, rival)
             raise cardstore.CardError("a card file named x already exists")
         with mock.patch.object(cardstore.CardStore, "create", create):
-            result = board.followup(self.store, "HU-1", "T1", day=DAY)
+            result = board.followup(self.store, "HU-1", "T1", day=DAY, sev="med")
         self.assertEqual(result["status"], "success", result)
         self.assertEqual(self.store.read("HU-1-FOLLOWUPS")[1].body.count("T1"), 1)
 
     def test_followup_other_create_error_needs_human(self) -> None:
         with mock.patch.object(cardstore.CardStore, "create", side_effect=cardstore.CardError("boom")):
-            self.assert_no_write(board.followup(self.store, "HU-1", "T1", day=DAY), "needs_human")
+            self.assert_no_write(board.followup(self.store, "HU-1", "T1", day=DAY, sev="med"), "needs_human")
 
     def test_followup_refuses_bad_story(self) -> None:
         for story in ("", "-x", "a/b", "..", ".x"):
             with self.subTest(story=story):
-                self.assert_no_write(board.followup(self.store, story, "T", day=DAY))
+                self.assert_no_write(board.followup(self.store, story, "T", day=DAY, sev="med"))
         self.assertFalse((self.tmp / "cards").exists())
         self.add("A-1")
         before = tree(self.tmp)
-        self.assert_no_write(board.followup(self.store, "-x", "T", day=DAY))
+        self.assert_no_write(board.followup(self.store, "-x", "T", day=DAY, sev="med"))
         self.assertEqual(tree(self.tmp), before)
 
     def test_followup_refuses_bad_text_and_fields(self) -> None:
         for text in ("a\u202eb", "a\nb", " "):
-            self.assert_no_write(board.followup(self.store, "HU-1", text, day=DAY))
-        self.assert_no_write(board.followup(self.store, "HU-1", "T", {"owner": "x"}, day=DAY))
+            self.assert_no_write(board.followup(self.store, "HU-1", text, day=DAY, sev="med"))
+        self.assert_no_write(board.followup(self.store, "HU-1", "T", {"owner": "x"}, day=DAY, sev="med"))
         self.assertFalse((self.tmp / "cards").exists())
 
     def test_followup_refuses_archived_card_and_field_mismatch(self) -> None:
-        board.followup(self.store, "HU-1", "T1", {"cap": "CAP-X-01"}, day=DAY)
+        board.followup(self.store, "HU-1", "T1", {"cap": "CAP-X-01"}, day=DAY, sev="med")
         before = tree(self.tmp)
-        self.assert_no_write(board.followup(self.store, "HU-1", "T2", {"cap": "CAP-Y-01"}, day=DAY))
+        self.assert_no_write(board.followup(self.store, "HU-1", "T2", {"cap": "CAP-Y-01"}, day=DAY, sev="med"))
         self.assertEqual(tree(self.tmp), before)
         board.close(self.store, "HU-1-FOLLOWUPS", day=DAY)
         before = tree(self.tmp)
-        self.assert_no_write(board.followup(self.store, "HU-1", "T2", day=DAY))
+        self.assert_no_write(board.followup(self.store, "HU-1", "T2", day=DAY, sev="med"))
         self.assertEqual(tree(self.tmp), before)
+
+    def test_followup_requires_valid_sev(self) -> None:
+        for sev in (None, "critical", "low", "info", ""):
+            with self.subTest(sev=sev):
+                self.assert_no_write(board.followup(self.store, "HU-1", "T", day=DAY, sev=sev))
+        self.assertFalse((self.tmp / "cards").exists())
+
+    def test_followup_refuses_closing_words(self) -> None:
+        for text in ("resolved later", "Duplicado of X"):
+            with self.subTest(text=text):
+                self.assert_no_write(board.followup(self.store, "HU-1", text, day=DAY, sev="med"))
+        self.assertFalse((self.tmp / "cards").exists())
+
+    def test_followup_refuses_unsafe_text(self) -> None:
+        for text in ("a · b", "sev: low", "SEV: low", "it's", "a`b", "a$b", "a\\b"):
+            with self.subTest(text=text):
+                self.assert_no_write(board.followup(self.store, "HU-1", text, day=DAY, sev="high"))
+        self.assertFalse((self.tmp / "cards").exists())
+
+    def test_followup_note_carries_sev(self) -> None:
+        board.followup(self.store, "HU-1", "check the thing", day=DAY, sev="med")
+        self.assertIn("sev: med · check the thing", self.store.read("HU-1-FOLLOWUPS")[1].body)
 
 
 class RefusalTests(BoardTestCase):

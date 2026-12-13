@@ -161,6 +161,23 @@ class CheckOnlyTest(MigrateCase):
         for expected in ("  - [DUP] second · cap: C", "  second body", "  - [DUP] done copy"):
             self.assertIn(expected, dup.body)
 
+    def test_migrate_keeps_classifier_and_repeated_segments(self) -> None:
+        text = ("# Board\n\n## Inbox\n\n- [K-1] head · sev: med · first text · sev: med · second text"
+                " · cap: CAP-A-01 · cap: CAP-B-01\n")
+        self.put_board(text)
+        result = boardmigrate.migrate(self.state, day=DAY)
+        self.assertEqual("success", result["status"], result)
+        self.assertEqual([], result["data"]["uncontained"])
+        self.assertEqual([], result["data"]["text_loss"])
+        plan = boardmigrate.build(text, {}, DAY)
+        card = cardstore.parse_card(dict(plan.cards)["K-1.md"])
+        self.assertEqual("CAP-A-01", card.fields["cap"])
+        self.assertNotIn("sev", card.fields)
+        self.assertEqual(2, card.title.count("sev: med"))
+        self.assertIn("cap: CAP-B-01", card.title)
+        result = boardmigrate.migrate(self.state, self.out, day=DAY)
+        self.assertEqual("success", result["status"], result)
+
     def test_unknown_column_kept_as_inbox_with_column_field(self) -> None:
         text = "# Board\n\n## Inbox\n\n## Parked\n\nnote line\n\n- [P-1] parked card\n"
         self.put_board(text)
@@ -388,7 +405,7 @@ class ApplyTest(MigrateCase):
         self.assertEqual(planned | {self.cards / "view.json"}, set(recorded))
 
     def test_apply_keeps_existing_followup_cards(self) -> None:
-        board.followup(cardstore.CardStore(self.cards), "X", "a note", {})
+        board.followup(cardstore.CardStore(self.cards), "X", "a note", {}, sev="med")
         kept = (self.cards / "X-FOLLOWUPS.md").read_bytes()
         result = self.apply()
         self.assertEqual("success", result["status"], result)
@@ -413,7 +430,7 @@ class ApplyTest(MigrateCase):
 
         def store_card_in_board() -> dict:
             self.reset(WORKSPACE_BOARD + "- [Z-FOLLOWUPS] already here\n")
-            board.followup(cardstore.CardStore(self.cards), "Z", "n", {})
+            board.followup(cardstore.CardStore(self.cards), "Z", "n", {}, sev="med")
             return self.apply(confirm)
 
         def unverified() -> dict:
@@ -449,7 +466,7 @@ class ApplyTest(MigrateCase):
 
     def test_apply_refuses_store_card_in_board(self) -> None:
         self.reset(WORKSPACE_BOARD + "- [Z-FOLLOWUPS] already here\n")
-        board.followup(cardstore.CardStore(self.cards), "Z", "n", {})
+        board.followup(cardstore.CardStore(self.cards), "Z", "n", {}, sev="med")
         before = tree(self.workspace)
         result = self.apply()
         self.assertEqual("rejected", result["status"], result)

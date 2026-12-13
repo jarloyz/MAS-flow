@@ -36,6 +36,8 @@ LOG = logging.getLogger("masflow.boardmigrate")
 BOARD_NAME = "board.md"
 _STATUS_OF_COLUMN = {name: status for status, name in boardrender.COLUMNS.items()}
 _SEPARATOR = " · "
+# Field names the legacy board text carried before classifier fields existed: only these are lifted out of prose.
+LIFTED_FIELDS = ("cap", "track", "epic", "after", "owner", "next", "review", "closes")
 
 
 @dataclass
@@ -124,12 +126,12 @@ def _card_parts(card: hygiene.Card) -> tuple[str, dict, list[str]]:
     fields: dict[str, str] = {}
     for segment in rest:
         match = hygiene._FIELD.match(segment.strip())
-        if match and match.group(1) in cardstore.FIELDS:
+        if match and match.group(1) in LIFTED_FIELDS and match.group(1) not in fields:
             fields.setdefault(match.group(1), match.group(2).strip())
         else:
             kept.append(segment)
     for key, value in hygiene._fields(card):
-        if key in cardstore.FIELDS:
+        if key in LIFTED_FIELDS:
             fields.setdefault(key, value)
     return _SEPARATOR.join(kept).strip(), fields, lines
 

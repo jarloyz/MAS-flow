@@ -20,6 +20,7 @@ import logging
 from pathlib import Path
 
 import board
+import cardstore
 import boardmigrate
 import boardrender
 import hygiene
@@ -29,7 +30,7 @@ from cardstore import CardError, CardStore
 LOG = logging.getLogger("masflow.boardcli")
 
 CARDS_DIR = "cards"
-_FIELD_OPTIONS = ("cap", "track", "epic", "after", "owner", "next", "review", "closes")
+_FIELD_OPTIONS = cardstore.FIELDS
 
 
 def register(sub) -> None:
@@ -67,6 +68,7 @@ def register(sub) -> None:
     followup = command("followup", "add a follow-up to the card STORY-FOLLOWUPS (created on first use)")
     followup.add_argument("story", metavar="STORY")
     followup.add_argument("text", metavar="TEXT")
+    followup.add_argument("--sev", help="severity of the remnant: high or med (required)")
     followup.add_argument("--cap")
     followup.add_argument("--track")
 
@@ -116,18 +118,20 @@ def _dispatch(state_dir: Path, args: argparse.Namespace) -> dict | str:
     name = args.board_command
     if name == "add":
         fields = {option: getattr(args, option) for option in _FIELD_OPTIONS if getattr(args, option) is not None}
-        return board.add(_store(state_dir), args.id, args.title, fields, status=args.status)
+        return board.add(_store(state_dir), args.id, args.title, fields, status=args.status,
+                         phases=getattr(args, "phases", None))
     if name == "note":
         return board.note(_store(state_dir), args.id, args.text)
     if name == "set":
-        return board.set_field(_store(state_dir), args.id, args.assignment)
+        return board.set_field(_store(state_dir), args.id, args.assignment,
+                               phases=getattr(args, "phases", None))
     if name == "move":
         return board.move(_store(state_dir), args.id, args.status)
     if name == "close":
         return board.close(_store(state_dir), args.id, evidence=args.evidence)
     if name == "followup":
         fields = {option: getattr(args, option) for option in board.FOLLOWUP_FIELDS if getattr(args, option) is not None}
-        return board.followup(_store(state_dir), args.story, args.text, fields)
+        return board.followup(_store(state_dir), args.story, args.text, fields, sev=args.sev)
     if name == "query":
         names = [item for item in (args.fields or "").split(",") if item.strip()] if args.fields else None
         return board.query(_store(state_dir), status=args.status, cap=args.cap, fields=names, notes=args.notes)
