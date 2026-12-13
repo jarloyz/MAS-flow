@@ -26,7 +26,8 @@ LOG = logging.getLogger("masflow.cardstore")
 
 OPEN_STATUSES = ("inbox", "ready", "in_progress", "blocked")
 STATUSES = OPEN_STATUSES + ("done",)
-FIELDS = ("cap", "track", "epic", "after", "owner", "next", "review", "closes")
+FIELDS = ("cap", "track", "epic", "after", "owner", "next", "review", "closes",
+          "sev", "phase", "wait", "touches", "files", "footprint", "group", "size", "prio", "blocks", "classified")
 SETTABLE = ("title",) + FIELDS
 NOTE_PREFIX = "  - "
 ARCHIVE_DIR = "archive"
