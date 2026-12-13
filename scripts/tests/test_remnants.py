@@ -53,10 +53,10 @@ class SharedRuleTest(unittest.TestCase):
             self.assertIn("Phase 6", sentence)
 
     def test_human_accepted_risk_needs_a_log_line(self):
-        self.assertTrue(sentences_with(self.section, "accepted", "Execution Log", "`human`"))
+        self.assertTrue(sentences_with(self.section, "accepted", "only when", "Execution Log", "`human`", "otherwise", "`sev:`"))
 
     def test_security_remnants_floor_and_escalation(self):
-        self.assertTrue(sentences_with(self.section, "security", "`med`", "`deuda:`", "never"))
+        self.assertTrue(sentences_with(self.section, "security remnant", "at least", "`med`", "`deuda:`", "never"))
         self.assertTrue(sentences_with(self.section, "`needs_human`", "never a remnant"))
         self.assertTrue(sentences_with(self.section, "security", "floor", "exact risk", "`human`", "otherwise"))
 
