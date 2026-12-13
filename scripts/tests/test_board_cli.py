@@ -155,13 +155,44 @@ class BoardCliTest(CliCase):
         self.assertEqual(done, {"S", "X"})
 
     def test_followup_twice_one_card(self):
-        self.envelope("followup", "ST-1", "first", "--cap", "CAP-A-01")
-        self.envelope("followup", "ST-1", "second", "--cap", "CAP-A-01")
+        self.envelope("followup", "ST-1", "first", "--sev", "med", "--cap", "CAP-A-01")
+        self.envelope("followup", "ST-1", "second", "--sev", "med", "--cap", "CAP-A-01")
         cards = self.envelope("query", "--fields", "id,cap", "--notes")["data"]["cards"]
         self.assertEqual([card["id"] for card in cards], ["ST-1-FOLLOWUPS"])
         text = json.dumps(cards)
         self.assertIn("first", text)
         self.assertIn("second", text)
+
+    def test_add_bad_sev_writes_nothing_and_no_event(self):
+        before, events = self.tree(), self.events_bytes()
+        result = self.envelope("add", "C-1", "--title", "T", "--sev", "nope", expect=2)
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.events_bytes(), events)
+        self.envelope("add", "C-1", "--title", "T", "--sev", "high")
+        cards = self.envelope("query", "--fields", "id,sev")["data"]["cards"]
+        self.assertEqual(cards, [{"id": "C-1", "sev": "high"}])
+
+    def test_followup_sev_flag(self):
+        before, events = self.tree(), self.events_bytes()
+        for extra in ((), ("--sev", "low")):
+            result = self.envelope("followup", "ST-1", "later", *extra, expect=2)
+            self.assertEqual(result["status"], "rejected")
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.events_bytes(), events)
+        self.envelope("followup", "ST-1", "later", "--sev", "high")
+        cards = self.envelope("query", "--notes")["data"]["cards"]
+        self.assertIn("sev: high", json.dumps(cards))
+
+    def test_phases_reach_board_from_args(self):
+        self.envelope("add", "C-1", "--title", "T")
+        parser = argparse.ArgumentParser()
+        boardcli.register(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["board", "set", "C-1", "phase=cut"])
+        args.phases = ["cut"]
+        self.assertEqual(boardcli.run(self.state, args)["status"], "success")
+        args.phases = None
+        self.assertEqual(boardcli.run(self.state, args)["status"], "rejected")
 
     def test_render_and_migrate_refuse_claude(self):
         before, listing = self.tree(), sorted(p.name for p in self.root.iterdir())
@@ -183,7 +214,7 @@ class BoardCliTest(CliCase):
             (("move", "S", "ready"), "board_move", set(), ["S"]),
             (("set", "S", "closes=X"), "board_set", {"field", "value"}, ["S"]),
             (("close", "S", "--evidence", "ok"), "board_close", {"closed", "already_closed"}, ["S", "X"]),
-            (("followup", "ST-1", "later"), "board_followup", set(), ["ST-1-FOLLOWUPS"]),
+            (("followup", "ST-1", "later", "--sev", "med"), "board_followup", set(), ["ST-1-FOLLOWUPS"]),
         ]
         for args, mode, extra, cards in steps:
             before = self.events_bytes()

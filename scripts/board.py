@@ -9,9 +9,11 @@ a store in an unsafe state (`CardError`) is `needs_human`.
 from __future__ import annotations
 
 import logging
+import re
 import unicodedata
 from datetime import date
 
+import cardfields
 import cardstore
 from cardstore import CardError, CardStore
 
@@ -19,6 +21,8 @@ LOG = logging.getLogger("masflow.board")
 
 FIELD_SEPARATOR = " · "
 FOLLOWUP_FIELDS = ("cap", "track")
+_SEV_TOKEN = re.compile(r"sev:", re.IGNORECASE)
+_UNSAFE_CHARS = ("'", "`", "$", "\\")
 QUERY_STATUSES = cardstore.STATUSES + ("open", "all")
 
 
@@ -58,23 +62,35 @@ def _plain(value: object, what: str) -> str:
     return text
 
 
-def _closes_ids(store: CardStore, value: str, owner: str) -> list[str]:
-    """Validate a `closes` value: every ID is a distinct card (live or archived) other than `owner`."""
+def _closes_ids(store: CardStore, value: str, owner: str, name: str = "closes") -> list[str]:
+    """Validate a `closes`/`blocks` value: every ID is a distinct card (live or archived) other than `owner`."""
     ids: list[str] = []
     for token in (value or "").split(","):
         card_id = token.strip()
         if not card_id:
-            raise Refusal("closes has an empty id")
+            raise Refusal(f"{name} has an empty id")
         if card_id.startswith("-") or not cardstore.valid_new_id(card_id):
-            raise Refusal(f"closes id {card_id!r} is not a card id")
+            raise Refusal(f"{name} id {card_id!r} is not a card id")
         if card_id == owner:
-            raise Refusal(f"closes id {card_id!r} is the card itself")
+            raise Refusal(f"{name} id {card_id!r} is the card itself")
         if card_id in ids:
-            raise Refusal(f"closes id {card_id!r} is repeated")
+            raise Refusal(f"{name} id {card_id!r} is repeated")
         if store.find(card_id) is None:
-            raise Refusal(f"closes id {card_id!r} is not a card")
+            raise Refusal(f"{name} id {card_id!r} is not a card")
         ids.append(card_id)
     return ids
+
+
+def _classifier(store: CardStore, key: str, value: str, owner: str, phases: object) -> str:
+    """Validate one classifier field value (`_value` rules, then the schema); `blocks` ids must be cards."""
+    text = _value(value, f"value of {key}")
+    try:
+        checked = cardfields.check(key, text, owner=owner, phases=phases)
+    except cardfields.FieldError as exc:
+        raise Refusal(str(exc)) from exc
+    if key == "blocks":
+        checked = ", ".join(_closes_ids(store, checked, owner, "blocks"))
+    return checked
 
 
 def _existing_id(card_id: object) -> str:
@@ -112,7 +128,7 @@ def _run(action: str, work) -> dict:
 # --------------------------------------------------------------------------- commands
 
 def add(store: CardStore, card_id: str, title: str, fields: dict[str, str], status: str = "inbox",
-        day: str | None = None) -> dict:
+        day: str | None = None, phases: object = None) -> dict:
     def work() -> dict:
         new_id = _text(card_id, "card id")
         if not cardstore.valid_new_id(new_id):
@@ -124,7 +140,10 @@ def add(store: CardStore, card_id: str, title: str, fields: dict[str, str], stat
         for key, value in (fields or {}).items():
             if key not in cardstore.FIELDS:
                 raise Refusal(f"unknown field {key!r}: use one of {list(cardstore.FIELDS)}")
-            clean_fields[key] = _value(value, f"field {key}")
+            if key in cardfields.CLASSIFIER_FIELDS:
+                clean_fields[key] = _classifier(store, key, value, new_id, phases)
+            else:
+                clean_fields[key] = _value(value, f"field {key}")
         if "closes" in clean_fields:
             clean_fields["closes"] = ", ".join(_closes_ids(store, clean_fields["closes"], new_id))
         when = _day(day)
@@ -153,7 +172,8 @@ def note(store: CardStore, card_id: str, text: str, day: str | None = None) -> d
     return _run("note", work)
 
 
-def set_field(store: CardStore, card_id: str, assignment: str, day: str | None = None) -> dict:
+def set_field(store: CardStore, card_id: str, assignment: str, day: str | None = None,
+              phases: object = None) -> dict:
     def work() -> dict:
         target = _existing_id(card_id)
         key, equals, raw = (assignment or "").partition("=")
@@ -164,7 +184,9 @@ def set_field(store: CardStore, card_id: str, assignment: str, day: str | None =
                           " (status changes go through move or close)")
         clearing = key == "closes" and raw == ""
         value = ""
-        if not clearing:
+        if key in cardfields.CLASSIFIER_FIELDS:
+            value = _classifier(store, key, raw, target, phases)
+        elif not clearing:
             value = _text(raw, f"value of {key}") if key == "title" else _value(raw, f"value of {key}")
         if key == "closes" and not clearing:
             value = ", ".join(_closes_ids(store, value, target))
@@ -260,13 +282,24 @@ def close(store: CardStore, card_id: str, day: str | None = None, evidence: str 
 
 
 def followup(store: CardStore, story: str, text: str, fields: dict[str, str] | None = None,
-             day: str | None = None) -> dict:
+             day: str | None = None, sev: str | None = None) -> dict:
     def work() -> dict:
+        if sev not in cardfields.FOLLOWUP_SEVERITIES:
+            raise Refusal(f"follow-up sev {sev!r} is not one of {list(cardfields.FOLLOWUP_SEVERITIES)}"
+                          " (low goes to deuda, info to history)")
         name = _text(story, "story")
         card_id = f"{name}-FOLLOWUPS"
         if name.startswith(("-", ".")) or not cardstore.valid_new_id(card_id):
             raise Refusal(f"story {name!r} is not valid: use letters, digits and _ . + - (no leading '-' or '.')")
-        line = _plain(text, "follow-up")
+        body = _plain(text, "follow-up")
+        word = cardfields.closing_word(body)
+        if word:
+            raise Refusal(f"follow-up must not hold the closing word {word!r}")
+        if FIELD_SEPARATOR in body or _SEV_TOKEN.search(body):
+            raise Refusal(f"follow-up must not hold {FIELD_SEPARATOR!r} or a sev: token")
+        if any(char in body for char in _UNSAFE_CHARS):
+            raise Refusal("follow-up must not hold a single quote, backtick, $ or backslash")
+        line = f"sev: {sev} · {body}"
         given: dict[str, str] = {}
         for key, value in (fields or {}).items():
             if key not in FOLLOWUP_FIELDS:
