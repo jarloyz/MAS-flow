@@ -133,6 +133,7 @@ INVENTORY: tuple[Item, ...] = (
     ("gate-archive-refusal-never-a-retry", "human_gate", 3, ("It refuses on a new hygiene finding or a leftover of the story: a Human gate, never a retry",)),
     ("gate-hygiene-accept-human-only", "human_gate", 3, ("`hygiene-accept` and `hygiene-override` are Human-only (terminal + typed count)", "never run them")),
     ("gate-board-text-loss", "human_gate", 3, ("Both also go red on `board_text_loss` or a missing `board_snapshot.json`: a Human gate; never create or edit the snapshot",)),
+    ("gate-board-drift-render-view", "human_gate", 3, ("A drift of `board.md` from `cards/` is also `board_text_loss`", "board render --view")),
     ("gate-verify-rejected-ask-the-human", "human_gate", 3, ("Ask the Human whether to fix it before the next story starts",)),
     ("gate-accept-baseline-never-run-it", "human_gate", 3, ("`masflow verify --accept-baseline`", "Never run it on your own")),
     ("gate-fixer-needs-human-back-to-architect", "human_gate", 4, ("`fixer` returning `needs_human` (architectural root cause) means: ask the Human whether to go back to `architect`",)),
@@ -190,6 +191,8 @@ INVENTORY: tuple[Item, ...] = (
     ("persist-3-board", "persist", 6, ("3. Board:", "card → **In Progress** at story start", "A moved card keeps its whole text")),
     ("persist-3-never-move-to-done", "persist", 6, ("never move to Done (documenter does it)",)),
     ("persist-3-board-archive", "persist", 6, ("to shorten, first archive the full card in `board_archive/<card id>.md`",)),
+    ("persist-3-board-migrated", "persist", 6, ("On a migrated board", "board move <ID> in_progress|blocked", "board followup", "never edit")),
+    ("gate-board-migrate-apply-human-only", "persist", 6, ("`board migrate --apply` is Human-only", "boardmigrate.apply", "pseudo-terminal", "delete `view.json`")),
     ("persist-4-sev-and-remnants", "persist", 6, ("`sev:`", "Remnants rule")),
     ("persist-4-agent-outputs", "persist", 6, ("4. Persist agent outputs that have no writer of their own", "researcher pointers → §2; unresolved findings → §5 Open Issues")),
     # --- slash commands -------------------------------------------------------------------------------------
@@ -239,12 +242,12 @@ FLOORS: dict[str, int] = {
     "story_close": 21,
     "verify": 5,
     "deploy_gate": 2,
-    "human_gate": 21,
+    "human_gate": 22,
     "routing": 8,
     "payload": 15,
     "mode": 4,
     "cli_command": 15,
-    "persist": 7,
+    "persist": 9,
     "slash_command": 13,
     "control": 6,
     "roster": 3,
@@ -258,10 +261,10 @@ GUARD_WORD_FLOORS: dict[int, dict[str, int]] = {
     0: {"never": 1},
     1: {"never": 3, "Never": 2, "not": 3, "only": 6, "Stop": 1, "needs_human": 1, "Human": 3},
     2: {"only": 2, "Human": 1},
-    3: {"never": 7, "Never": 1, "NO": 1, "not": 8, "only": 6, "ONLY": 1, "STOP": 1, "needs_human": 3, "Human": 18},
+    3: {"never": 7, "Never": 1, "NO": 1, "not": 8, "only": 6, "ONLY": 1, "STOP": 1, "needs_human": 3, "Human": 19},
     4: {"only": 1, "Stop": 2, "needs_human": 2, "Human": 4},
     5: {"not": 2, "only": 4, "Human": 1},
-    6: {"never": 1, "not": 1, "only": 1, "Human": 4},
+    6: {"never": 3, "not": 1, "only": 2, "Human": 5},
     7: {"never": 5, "Never": 1, "not": 2, "only": 4, "needs_human": 1, "Human": 6},
     8: {"only": 1},
     9: {"needs_human": 1, "Human": 1},
@@ -525,6 +528,47 @@ class InventoryTest(unittest.TestCase):
         skill = self._generate_skill()
         self.assertIn("plan-check", skill)
         self.assertIn("plan-promote", skill)
+
+    def test_orchestrator_never_tells_agents_to_apply(self) -> None:
+        sentences = [
+            sentence
+            for found in self.units.values()
+            for unit in found
+            for sentence in re.split(r"(?<=[.:;])\s+", unit)
+        ]
+        risky = [
+            sentence for sentence in sentences
+            if "migrate --apply" in sentence or ("view.json" in sentence and re.search(r"delete|remove", sentence))
+        ]
+        self.assertTrue(risky)
+        for sentence in risky:
+            self.assertTrue("Human-only" in sentence or "never" in sentence, sentence)
+
+    def test_board_migration_guide_states_cutover(self) -> None:
+        doc_path = masflow.MASFLOW_DIR / "docs" / "board-migration.md"
+        doc = doc_path.read_text(encoding="utf-8")
+        self.assertNotIn("{{", doc)
+        for needle in (
+            "handoff is idle", "`masflow.py hygiene` is green", "check-only run is green", "MIGRATE <N>",
+            "proves containment", "under the store lock", "`view.json`", "board.pre-cards-<ts>.md",
+            "**Human-only**", "on `main` after the merge", "`Bash(*masflow*board*migrate*--apply*)`",
+            "`.masflow/cards/**`", "`.masflow/events.jsonl`", "`.masflow/board.md`", "`masflow.py sync`",
+            "Try the denied command once", "`data.leftovers`", "`*.tmp`", "## 8. Residual risks",
+            "board render --view", "hard-linked", "writes no event", "CARDS-3 TOCTOU",
+        ):
+            self.assertIn(needle, doc, needle)
+        commands = set(re.findall(r"masflow\.py ([a-z][a-z-]*)", doc))
+        parser_commands = set(re.findall(r'add_parser\("([a-z-]+)"', Path(masflow.__file__).read_text(encoding="utf-8")))
+        self.assertIn("_load_boardcli().register(sub)", Path(masflow.__file__).read_text(encoding="utf-8"))
+        self.assertLessEqual(commands, parser_commands | {"board"})
+
+    def test_protocol_describes_cards_store(self) -> None:
+        protocol = (masflow.MASFLOW_DIR / "docs" / "protocol.md").read_text(encoding="utf-8")
+        for needle in (
+            "the writer path is the card store `cards/`", "`board.md` is the view regenerated after every `board` write",
+            "`masflow.py board render --view`", "board-migration.md",
+        ):
+            self.assertIn(needle, protocol, needle)
 
     def test_generated_skill_states_every_item(self) -> None:
         skill_units = [unit for found in units(self._generate_skill()).values() for unit in found]
