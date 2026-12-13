@@ -87,10 +87,10 @@ The merge is yours to trigger — no Human gate — but only when everything is 
 5. masflow git merge-story for each repo touched, with --validated
  (needs_human on conflicts or if {{MAIN_BRANCH}} moved — never force)
 6. documenter Phase 6, with the merge commits per repo
- documenter `data.followup` → masflow board followup <STORY> '<text>' --cap <cap> --track <track>
- (`cap` from `data.followup`, `track` from the front matter; once per story, shared Remnants rule).
+ documenter `data.followup` → masflow board followup <STORY> '<text>' --sev <sev> --cap <cap> --track <track>
+ (`sev` and `cap` from `data.followup`, `track` from the front matter; once per story, shared Remnants rule).
  Refuse a `text` that starts with `-` or holds a single quote, backtick, `$`, backslash or newline,
- or a `cap` not shaped `CAP-<AREA>-<NN>`: ask the documenter for plain text (never escape or use double quotes). Give the Human the card ID.
+ or a `cap` not shaped `CAP-<AREA>-<NN>`, or a `sev` that is not exactly `high` or `med`: ask the documenter for plain text (never escape or use double quotes). Give the Human the card ID.
  The close message lists the documenter's `data.remnants`, each with its `sev:` and destination.
 7. masflow archive-story after the documenter succeeded. Then tell the Human the story is done and
  that the next one should start in a fresh session. It refuses on a new hygiene
