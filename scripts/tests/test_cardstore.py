@@ -293,6 +293,109 @@ class CardstoreTest(unittest.TestCase):
         self.assertFalse(self.root.exists())
         self.assertEqual(os.listdir(self.base), [])
 
+    # closes field + archive_many --------------------------------------------
+
+    @staticmethod
+    def tree(path: Path) -> list[tuple[str, bytes | None]]:
+        entries = []
+        for current, dirs, files in os.walk(path):
+            for name in sorted(dirs):
+                entries.append((str(Path(current, name).relative_to(path)), None))
+            for name in sorted(files):
+                full = Path(current, name)
+                entries.append((str(full.relative_to(path)), full.read_bytes()))
+        return sorted(entries)
+
+    @staticmethod
+    def done(text: str) -> str:
+        return cardstore.append_note(cardstore.set_field(text, "status", "done"), "closed", "2026-03-03")
+
+    def make_three(self) -> CardStore:
+        store = self.make("A-1")
+        store.create("A-2", card_text("A-2"))
+        store.create("A-3", card_text("A-3"))
+        return store
+
+    def test_closes_is_a_settable_field(self) -> None:
+        self.assertIn("closes", cardstore.SETTABLE)
+        text = cardstore.set_field(card_text(), "closes", "X, Y")
+        self.assertEqual(cardstore.parse_card(text).fields["closes"], "X, Y")
+        formatted = cardstore.format_card("A-1", "T", "ready", {"closes": "X, Y"})
+        self.assertEqual(cardstore.parse_card(formatted).fields, {"closes": "X, Y"})
+
+    def test_archive_many_archives_all(self) -> None:
+        store = self.make_three()
+        before = {cid: store.read(cid)[2] for cid in ("A-1", "A-2", "A-3")}
+        results = store.archive_many([(cid, self.done) for cid in ("A-1", "A-2", "A-3")])
+        self.assertEqual(len(results), 3)
+        for cid, new_text in zip(("A-1", "A-2", "A-3"), results):
+            self.assertTrue(store.archive_path(cid).is_file())
+            self.assertFalse(store.live_path(cid).exists())
+            self.assertEqual(cardstore.parse_card(new_text).status, "done")
+            self.assertIn(cardstore.parse_card(before[cid]).body, new_text)
+            self.assertEqual(store.read(cid)[2], new_text)
+
+    def test_archive_many_writes_nothing_on_bad_change(self) -> None:
+        store = self.make_three()
+
+        def boom(text: str) -> str:
+            raise ValueError("recheck failed")
+
+        renamed = lambda text: self.done(text).replace("id: A-2", "id: A-9")  # noqa: E731
+        for second in (boom, lambda text: text, renamed):
+            before = self.tree(self.base)
+            expected = ValueError if second is boom else CardError
+            with self.assertRaises(expected):
+                store.archive_many([("A-1", self.done), ("A-2", second)])
+            self.assertEqual(self.tree(self.base), before)
+
+    def test_archive_many_refuses_archived_or_missing_or_duplicate(self) -> None:
+        store = self.make_three()
+        store.archive("A-3", self.done)
+        for changes in ([("A-1", self.done), ("A-3", self.done)],
+                        [("A-1", self.done), ("NOPE", self.done)],
+                        [("A-1", self.done), ("A-1", self.done)]):
+            before = self.tree(self.base)
+            with self.assertRaises(CardError):
+                store.archive_many(changes)
+            self.assertEqual(self.tree(self.base), before)
+
+    def test_archive_many_write_failure_removes_own_copies(self) -> None:
+        store = self.make_three()
+        store.archive_dir.mkdir()
+        before = self.tree(self.base)
+        real = CardStore.write
+        calls = {"n": 0}
+
+        def flaky(self_: CardStore, path: Path, text: str) -> None:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("disk full")
+            real(self_, path, text)
+
+        with mock.patch.object(CardStore, "write", flaky):
+            with self.assertRaises(OSError):
+                store.archive_many([("A-1", self.done), ("A-2", self.done)])
+        self.assertEqual(calls["n"], 2)
+        self.assertFalse(store.archive_path("A-1").exists())
+        self.assertTrue(store.live_path("A-1").is_file())
+        self.assertTrue(store.live_path("A-2").is_file())
+        self.assertEqual(self.tree(self.base), before)
+
+    def test_archive_many_missing_root_creates_nothing(self) -> None:
+        store = CardStore(self.root)
+        with self.assertRaises(CardError):
+            store.archive_many([("A-1", self.done)])
+        self.assertFalse(self.root.exists())
+        self.assertEqual(os.listdir(self.base), [])
+
+    def test_archive_many_empty_list_refused(self) -> None:
+        store = self.make()
+        before = self.tree(self.base)
+        with self.assertRaises(CardError):
+            store.archive_many([])
+        self.assertEqual(self.tree(self.base), before)
+
 
 if __name__ == "__main__":
     unittest.main()
