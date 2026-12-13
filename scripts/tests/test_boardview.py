@@ -61,7 +61,7 @@ class BoardViewTest(CliCase):
         self.assert_view_current()
         self.assertEqual(self.envelope("close", "S", "--evidence", "tests green")["status"], "success")
         self.assert_view_current()
-        self.envelope("followup", "ST-1", "later", "--cap", "CAP-A-01")
+        self.envelope("followup", "ST-1", "later", "--cap", "CAP-A-01", "--sev", "med")
         self.assert_view_current()
         self.assertIn("ST-1-FOLLOWUPS", self.board.read_text(encoding="utf-8"))
         hygiene.parse_board(self.board.read_text(encoding="utf-8"))
