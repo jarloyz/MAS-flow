@@ -1,0 +1,3 @@
+# Derived files rebuilt by `masflow.py board index`; never committed.
+index.sqlite*
+index.sqlite.tmp-*/

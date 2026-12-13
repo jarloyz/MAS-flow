@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shlex
 import sys
@@ -73,6 +74,7 @@ STATE_TEMPLATES = [
     "handoff.md", "core_architecture.md", "product_map.md", "board.md", "repository_map.md",
     "functional_map.md", "history.md", "lessons.md",
 ]
+STATE_GITIGNORE = ".gitignore"
 MAP_FILES = ["product_map.md", "functional_map.md", "repository_map.md"]
 BOARD_COLUMNS = ["In Progress", "Blocked", "Ready", "Inbox", "Done"]
 HANDOFF_KEYS = [
@@ -832,9 +834,9 @@ def cmd_related_tests(ws: Workspace, args: argparse.Namespace) -> None:
 
 # --------------------------------------------------------------------------- pipeline commands (no model needed)
 
-def emit(result: dict) -> None:
+def emit(result: dict, ascii_only: bool = False) -> None:
     """Print a result envelope and exit with a code the caller can branch on."""
-    print(json.dumps(result, indent=2, ensure_ascii=False))
+    print(json.dumps(result, indent=2, ensure_ascii=ascii_only))
     sys.exit(EXIT_CODES.get(result.get("status"), 1))
 
 
@@ -1331,6 +1333,28 @@ def ask(question: str, default: str) -> str:
     return answer or default
 
 
+def install_state_gitignore(state_dir: Path) -> str:
+    """Create-only install of the state-dir ignore rule for the derived index; never touches an existing path."""
+    target = state_dir / STATE_GITIGNORE
+    text = (TEMPLATES_DIR / "state.gitignore").read_text(encoding="utf-8")
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    except OSError:
+        pass
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return "created"
+    if target.is_symlink() or not target.is_file():
+        outcome = "missing_rule"
+    else:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        outcome = "present" if any(line.strip() == "index.sqlite*" for line in lines) else "missing_rule"
+    if outcome == "missing_rule":
+        print(f"masflow: {target} exists without the index.sqlite rule; add it by hand")
+    return outcome
+
+
 def cmd_init(root: Path, interactive: bool) -> None:
     config_file = root / CONFIG_NAME
     if config_file.exists():
@@ -1364,6 +1388,8 @@ def cmd_init(root: Path, interactive: bool) -> None:
         if not target.exists():
             target.write_text((TEMPLATES_DIR / template).read_text(encoding="utf-8"), encoding="utf-8")
             print(f"masflow: created {target.relative_to(root)}")
+    if install_state_gitignore(ws.state_dir) == "created":
+        print(f"masflow: created {ws.state(STATE_GITIGNORE).relative_to(root)}")
     if new_workspace and not ws.state(hygiene.BASELINE_NAME).exists():
         try:
             hygiene.accept(ws.state_dir, {}, [], hygiene.enabled_rules(config),
@@ -1592,7 +1618,7 @@ def cmd_board(ws: Workspace, args: argparse.Namespace) -> None:
     if isinstance(result, str):
         sys.stdout.write(result)
         return
-    emit(result)
+    emit(result, ascii_only=args.board_command == "candidates")
 
 
 def cmd_intake(ws: Workspace, args: argparse.Namespace) -> None:

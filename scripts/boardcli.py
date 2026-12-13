@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 import board
@@ -30,12 +31,14 @@ from cardstore import CardError, CardStore
 LOG = logging.getLogger("masflow.boardcli")
 
 CARDS_DIR = "cards"
+STDIN_MAX = 65536
 _FIELD_OPTIONS = cardstore.FIELDS
 
 
 def register(sub) -> None:
     """Add the `board` parser and its subcommands to the subparsers of `main()`."""
-    parser = sub.add_parser("board", help="cards of the board: add, note, set, move, close, followup, query, render, migrate",
+    parser = sub.add_parser("board", help="cards of the board: add, note, set, move, close, followup, query, render, "
+                                          "index, candidates, migrate",
                             allow_abbrev=False)
     commands = parser.add_subparsers(dest="board_command", required=True)
 
@@ -84,6 +87,14 @@ def register(sub) -> None:
     render.add_argument("--view", action="store_true",
                         help="regenerate <state_dir>/board.md from the cards (needs cards/view.json)")
 
+    command("index", "build or reuse the card index (index.sqlite) and print its row counts")
+
+    candidates = command("candidates", "open cards most related to a card ID or a text (agents: pass untrusted text "
+                                       "with --stdin or a card ID, never as a shell argument)")
+    candidates.add_argument("query", nargs="?", metavar="ID_OR_TEXT")
+    candidates.add_argument("--stdin", action="store_true", help="read the text from stdin (UTF-8, at most 64 KB)")
+    candidates.add_argument("--limit", type=int, default=10, help="number of candidates (1-100, default 10)")
+
     migrate = command("migrate", "check board.md -> cards (check-only unless --target is outside the state dir)")
     migrate.add_argument("--target", type=Path, help="write the cards into this directory")
     migrate.add_argument("--apply", action="store_true",
@@ -114,6 +125,17 @@ def _render(state_dir: Path, args: argparse.Namespace) -> dict | str:
                           {"path": str(written), "cards": len(cards)})
 
 
+def _read_stdin() -> str:
+    """The candidates text from stdin: at most STDIN_MAX bytes of strict UTF-8; never echoed, never given to a shell."""
+    data = sys.stdin.buffer.read(STDIN_MAX + 1)
+    if len(data) > STDIN_MAX:
+        raise ValueError("stdin text exceeds 64 KB")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("stdin is not UTF-8") from None
+
+
 def _dispatch(state_dir: Path, args: argparse.Namespace) -> dict | str:
     name = args.board_command
     if name == "add":
@@ -137,6 +159,17 @@ def _dispatch(state_dir: Path, args: argparse.Namespace) -> dict | str:
         return board.query(_store(state_dir), status=args.status, cap=args.cap, fields=names, notes=args.notes)
     if name == "render":
         return _render(state_dir, args)
+    if name == "index":
+        import cardindex  # lazy: cardindex imports sqlite3 and boardview
+
+        return cardindex.run_index(state_dir)
+    if name == "candidates":
+        import cardcandidates
+
+        if args.stdin == (args.query is not None):
+            raise ValueError("give exactly one of ID_OR_TEXT or --stdin")
+        text = _read_stdin() if args.stdin else args.query
+        return cardcandidates.run(state_dir, text, args.limit, text_only=args.stdin)
     if getattr(args, "apply", False):
         if args.target is not None:
             raise ValueError("--apply and --target are exclusive")

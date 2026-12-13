@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import board  # noqa: E402
 import boardcli  # noqa: E402
+import cardindex  # noqa: E402
 import cardstore  # noqa: E402
 import hygiene  # noqa: E402
 import state  # noqa: E402
@@ -393,6 +396,90 @@ class BoardCliTest(CliCase):
         events = [e for e in state.read_events(self.state) if e.get("mode") == "board_migrate"]
         self.assertEqual([e["story"] for e in events], ["HU-9"])
         self.assertTrue((self.state / "cards" / "view.json").is_file())
+
+
+class BoardIndexCliTest(CliCase):
+    """`board index` and `board candidates` through masflow.main() (cards migrated by a `{}` view.json)."""
+
+    TITLE = "Quarterly invoice export pipeline"
+
+    @property
+    def state(self) -> Path:
+        return self.root / ".masflow"
+
+    def migrate(self) -> None:
+        for card_id, title in (("C-1", self.TITLE), ("C-2", "Unrelated gardening notes")):
+            code, output = self.run_cli("board", "add", card_id, "--title", title, "--cap", "CAP-X-01")
+            self.assertEqual(code, 0, output)
+        (self.state / "cards" / "view.json").write_text("{}", encoding="utf-8")
+
+    def stdin_cli(self, data: bytes, *args: str) -> tuple[int, str]:
+        fake = types.SimpleNamespace(buffer=io.BytesIO(data))
+        with mock.patch("sys.stdin", fake):
+            return self.run_cli("board", "candidates", "--stdin", *args)
+
+    def test_board_index_prints_counts(self):
+        self.migrate()
+        code, output = self.run_cli("board", "index")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(list(json.loads(output)["data"]["counts"]), list(cardindex.COUNT_TABLES))
+
+    def test_board_index_candidates_unmigrated(self):
+        self.assertEqual(self.run_cli("board", "index")[0], 3)
+        self.assertEqual(self.run_cli("board", "candidates", "C-1")[0], 3)
+        self.assertFalse((self.state / "index.sqlite").exists())
+
+    def test_board_index_refuses_symlink(self):
+        self.migrate()
+        target = self.root / "elsewhere.bin"
+        target.write_bytes(b"keep")
+        (self.state / "index.sqlite").symlink_to(target)
+        code, _ = self.run_cli("board", "index")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(target.read_bytes(), b"keep")
+
+    def test_board_candidates_exit_codes(self):
+        self.migrate()
+        code, output = self.run_cli("board", "candidates", "C-2")
+        self.assertEqual(code, 0, output)
+        data = json.loads(output)["data"]
+        self.assertEqual((data["mode"], data["id"]), ("card", "C-2"))
+        self.assertEqual([c["id"] for c in data["candidates"]], ["C-1"])
+        self.assertEqual(self.run_cli("board", "candidates", "   ")[0], 2)
+        self.assertEqual(self.stdin_cli(b"   ")[0], 2)
+        self.assertEqual(self.stdin_cli(b"invoice", "C-1")[0], 2)
+        self.assertEqual(self.run_cli("board", "candidates")[0], 2)
+        self.assertEqual(self.run_cli("board", "candidates", "C-1", "--limit", "0")[0], 2)
+        self.assertEqual(self.run_cli("board", "candidates", "C-1", "--limit", "101")[0], 2)
+
+    def test_board_candidates_stdin_literal(self):
+        self.migrate()
+        text = f"$(touch PWNED) `touch PWNED2` \"quoted\" 'single' {self.TITLE}".encode("utf-8")
+        code, output = self.stdin_cli(text)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(output)["data"]["candidates"][0]["id"], "C-1")
+        for folder in (self.root, self.state, Path.cwd()):
+            self.assertEqual(list(folder.glob("PWNED*")), [])
+        self.assertEqual(self.stdin_cli(b"a" * 65537)[0], 2)
+        self.assertEqual(self.stdin_cli(b"\xff\xfe invoice")[0], 2)
+
+    def test_board_candidates_output_ascii(self):
+        self.migrate()
+        self.assertEqual(self.run_cli("board", "set", "C-1", "title=Invoice \u202e export")[0], 0)
+        code, output = self.stdin_cli(b"invoice export")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("\u202e", output)
+        self.assertIn("\\u202e", output)
+
+    def test_index_and_candidates_write_no_event_or_view(self):
+        self.migrate()
+        events = (self.state / "events.jsonl").read_bytes() if (self.state / "events.jsonl").exists() else None
+        view = (self.state / "board.md").read_bytes()
+        self.assertEqual(self.run_cli("board", "index")[0], 0)
+        self.assertEqual(self.run_cli("board", "candidates", "C-1")[0], 0)
+        after = (self.state / "events.jsonl").read_bytes() if (self.state / "events.jsonl").exists() else None
+        self.assertEqual(after, events)
+        self.assertEqual((self.state / "board.md").read_bytes(), view)
 
 
 if __name__ == "__main__":

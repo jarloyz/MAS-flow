@@ -202,6 +202,21 @@ class ClassifierSetTests(BoardTestCase):
         self.assertEqual(diff, ["prio: 2"])
         self.assertEqual([line for line in old if line not in new], [])
 
+    def test_files_entry_separator_or_control_refused(self) -> None:
+        before = tree(self.tmp)
+        values = ["a.py · b.py"] + ["a.py, b" + char + ".py" for char in BAD_CHARS]
+        for value in values:
+            with self.subTest(add=value):
+                self.assert_no_write(board.add(self.store, "A-1", "T", {"files": value}, day=DAY))
+        self.assert_no_write(board.add(self.store, "A-1", "T", {"blocks": "A-1 · B-2"}, day=DAY))
+        self.assertEqual(tree(self.tmp), before)
+        self.add("A-1")
+        raw = self.raw()
+        for value in values:
+            with self.subTest(set=value):
+                self.assert_no_write(board.set_field(self.store, "A-1", "files=" + value))
+        self.assertEqual(self.raw(), raw)
+
     def test_add_validates_classifier_fields(self) -> None:
         result = board.add(self.store, "A-1", "T", {"sev": "bad"}, day=DAY)
         self.assert_no_write(result)
