@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -111,6 +112,82 @@ class LoadViewTest(unittest.TestCase):
             path.symlink_to(target)
             with self.assertRaises(ValueError):
                 boardrender.load_view(root)
+
+
+class ClosesTest(unittest.TestCase):
+    def test_render_card_draws_closes(self) -> None:
+        text = boardrender.render_card(card("A-1", "T", fields={"cap": "C", "closes": "X, Y"}))
+        self.assertTrue(text.split("\n")[0].endswith("· cap: C · closes: X, Y"), text)
+
+
+def listing(root: Path) -> list[str]:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
+class ClaudeRefusalTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        self.state = self.root / ".masflow"
+        self.state.mkdir()
+
+    def refuse(self, out: Path, fragment: str = "") -> None:
+        before = listing(self.root)
+        with self.assertRaises(ValueError, msg=str(out)) as caught:
+            boardrender.write_out(self.state, out, "new")
+        self.assertIn(fragment, str(caught.exception))
+        self.assertEqual(before, listing(self.root))
+
+    def test_write_out_refuses_claude_component(self) -> None:
+        (self.root / "a" / ".claude" / "b").mkdir(parents=True)
+        self.refuse(self.root / "a" / ".claude" / "b" / "v.md", ".claude")
+
+    def test_write_out_refuses_claude_after_symlink(self) -> None:
+        (self.root / "real" / ".claude").mkdir(parents=True)
+        (self.root / "link").symlink_to(self.root / "real" / ".claude", target_is_directory=True)
+        self.refuse(self.root / "link" / "v.md", ".claude")
+
+    def test_write_out_refuses_claude_under_home(self) -> None:
+        home = self.root / "home"
+        (home / ".claude").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            out = Path(os.path.expanduser("~/.claude/v.md"))
+        self.assertEqual(home / ".claude" / "v.md", out)
+        self.refuse(out, ".claude")
+
+    def test_write_out_refuses_claude_case_and_trailing_dot(self) -> None:
+        (self.root / ".CLAUDE").mkdir()
+        (self.root / ".claude.").mkdir()
+        self.refuse(self.root / ".CLAUDE" / "v.md", ".CLAUDE")
+        self.refuse(self.root / ".claude." / "v.md", ".claude.")
+
+    def test_write_out_refuses_symlink_loop(self) -> None:
+        (self.root / "l1").symlink_to(self.root / "l2")
+        (self.root / "l2").symlink_to(self.root / "l1")
+        self.refuse(self.root / "l1" / "v.md")
+
+    def test_write_out_rechecks_before_open(self) -> None:
+        (self.root / "real" / ".claude").mkdir(parents=True)
+        (self.root / "link").symlink_to(self.root / "real" / ".claude", target_is_directory=True)
+        real = boardrender.claude_refusal
+        calls: list[Path] = []
+
+        def first_blind(path: Path) -> str | None:
+            calls.append(path)
+            return None if len(calls) == 1 else real(path)
+
+        before = listing(self.root)
+        with mock.patch.object(boardrender, "claude_refusal", first_blind):
+            with self.assertRaises(ValueError):
+                boardrender.write_out(self.state, self.root / "link" / "v.md", "new")
+        self.assertEqual(2, len(calls))
+        self.assertEqual(before, listing(self.root))
+        self.assertEqual([], listing(self.root / "real" / ".claude"))
+
+    def test_claude_refusal_accepts_lookalikes(self) -> None:
+        for name in (".claude2", "claude", "x.claude"):
+            self.assertIsNone(boardrender.claude_refusal(self.root / name / "v.md"), name)
 
 
 class WriteOutTest(unittest.TestCase):
