@@ -10,9 +10,8 @@ line to `<state_dir>/events.jsonl` under `state.locked`; the card lock is alread
 Keys, fixed: `ts, story (null), agent ("masflow"), mode ("board_<command>"), status, cards (card ids written), message`
 (the summary, whitespace-collapsed, at most 300 characters). `board_set` adds `field` and `value` (at most 300
 characters); `board_close` adds `closed` and `already_closed`. No other key, no key built from user text, no digest
-key. A failure of the audit (import, lock, write) turns the result into `warnings`; the card write stays.
-Debt: the ASCII writer is `planlane.append_event` (imported lazily); move it to `state.py` later. Do not change
-`state.append_event`, which writes non-ASCII.
+key. A failure of the audit (event build, lock, write) turns the result into `warnings`; the card write stays.
+The writer is `state.append_ascii_event`.
 """
 from __future__ import annotations
 
@@ -138,17 +137,16 @@ def _audit(state_dir: Path, command: str, result: dict) -> dict:
     if command not in _AUDITED or result.get("status") != "success":
         return result
     data = result.get("data") or {}
-    cards = list(data["closed"]) if command == "close" else [data["id"]]
-    event = {"ts": state.now(), "story": None, "agent": "masflow", "mode": f"board_{command}",
-             "status": "success", "cards": cards, "message": _clip(result.get("summary", ""))}
-    if command == "set":
-        event.update({"field": _clip(data.get("field", "")), "value": _clip(data.get("value", ""))})
-    if command == "close":
-        event.update({"closed": list(data["closed"]), "already_closed": list(data["already_closed"])})
     try:
-        import planlane
+        cards = list(data["closed"]) if command == "close" else [data["id"]]
+        event = {"ts": state.now(), "story": None, "agent": "masflow", "mode": f"board_{command}",
+                 "status": "success", "cards": cards, "message": _clip(result.get("summary", ""))}
+        if command == "set":
+            event.update({"field": _clip(data.get("field", "")), "value": _clip(data.get("value", ""))})
+        if command == "close":
+            event.update({"closed": list(data["closed"]), "already_closed": list(data["already_closed"])})
         with state.locked(state_dir):
-            planlane.append_event(state_dir, event)
+            state.append_ascii_event(state_dir, event)
     except Exception as exc:  # the card is already written: report, never undo
         LOG.warning("board %s: audit event not recorded: %s", command, exc)
         return board.envelope("warnings", f"{result.get('summary', '')}; audit event not recorded: {exc}", data)

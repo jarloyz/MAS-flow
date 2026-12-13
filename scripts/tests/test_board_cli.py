@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import builtins
 import json
 import sys
 import unittest
@@ -10,10 +9,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import board  # noqa: E402
 import boardcli  # noqa: E402
 import cardstore  # noqa: E402
 import hygiene  # noqa: E402
-import planlane  # noqa: E402
+import state  # noqa: E402
 from tests.test_pipeline import CliCase  # noqa: E402
 
 
@@ -237,25 +237,73 @@ class BoardCliTest(CliCase):
         return boardcli.run(self.state, args)
 
     def test_audit_failure_is_warnings(self):
-        with mock.patch.object(planlane, "append_event", side_effect=OSError("disk full")):
+        with mock.patch.object(state, "append_ascii_event", side_effect=OSError("disk full")):
             result = self._run_in_process()
         self.assertEqual(result["status"], "warnings")
         self.assertIn("audit event not recorded", result["summary"])
         self.assertIsNotNone(cardstore.CardStore(self.state / "cards").find("W-1"))
 
-        real_import = builtins.__import__
-
-        def broken(name, *args, **kwargs):
-            if name == "planlane":
-                raise SyntaxError("broken module")
-            return real_import(name, *args, **kwargs)
         args = argparse.Namespace(board_command="add", id="W-2", title="T", status="inbox",
                                   **{option: None for option in boardcli._FIELD_OPTIONS})
-        with mock.patch("builtins.__import__", side_effect=broken):
+        real_locked = state.locked
+
+        def locked(state_dir):
+            if Path(state_dir) == self.state:  # only the audit lock; the card store locks its own directory
+                raise OSError("lock busy")
+            return real_locked(state_dir)
+
+        with mock.patch.object(state, "locked", locked):
             result = boardcli.run(self.state, args)
         self.assertEqual(result["status"], "warnings")
         self.assertIn("audit event not recorded", result["summary"])
         self.assertIsNotNone(cardstore.CardStore(self.state / "cards").find("W-2"))
+
+    def test_audit_event_build_failure_is_warnings(self):
+        events = self.events_bytes()
+        with mock.patch.object(boardcli, "_clip", side_effect=TypeError("bad")):
+            result = self._run_in_process()
+        self.assertEqual(result["status"], "warnings")
+        self.assertIn("audit event not recorded", result["summary"])
+        self.assertEqual(self.events_bytes(), events)
+        self.assertIsNotNone(cardstore.CardStore(self.state / "cards").find("W-1"))
+
+        args = argparse.Namespace(board_command="add", id="W-2", title="T", status="inbox",
+                                  **{option: None for option in boardcli._FIELD_OPTIONS})
+        with mock.patch.object(boardcli.board, "add", return_value=board.envelope("success", "ok", {})):
+            result = boardcli.run(self.state, args)
+        self.assertEqual(result["status"], "warnings")
+        self.assertIn("audit event not recorded", result["summary"])
+        self.assertEqual(self.events_bytes(), events)
+
+    def test_audit_writes_through_state_writer(self):
+        with mock.patch.object(state, "append_ascii_event", wraps=state.append_ascii_event) as writer:
+            result = self._run_in_process()
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(writer.call_count, 1)
+        self.assertEqual(writer.call_args.args[1]["mode"], "board_add")
+
+    def test_close_post_write_check_failure_is_envelope(self):
+        self.envelope("add", "C-1", "--title", "T")
+        tree, events = self.tree(), self.events_bytes()
+        flag = {"set": False}
+        real_write, real_check = cardstore.CardStore.write, cardstore.CardStore._check_tree
+
+        def write(self_, path, text):
+            real_write(self_, path, text)
+            flag["set"] = True
+
+        def check(self_):
+            if flag["set"]:
+                raise cardstore.CardError("tree check failed")
+            real_check(self_)
+
+        args = argparse.Namespace(board_command="close", id="C-1", evidence=None)
+        with mock.patch.object(cardstore.CardStore, "write", write), \
+                mock.patch.object(cardstore.CardStore, "_check_tree", check):
+            result = boardcli.run(self.state, args)
+        self.assertEqual(result["status"], "needs_human")
+        self.assertEqual(self.tree(), tree)
+        self.assertEqual(self.events_bytes(), events)
 
 
 if __name__ == "__main__":

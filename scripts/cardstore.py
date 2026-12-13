@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import stat
@@ -20,6 +21,8 @@ from typing import Callable, Iterator
 
 import hygiene
 import state
+
+LOG = logging.getLogger("masflow.cardstore")
 
 OPEN_STATUSES = ("inbox", "ready", "in_progress", "blocked")
 STATUSES = OPEN_STATUSES + ("done",)
@@ -231,6 +234,16 @@ class CardStore:
             if info is not None and not stat.S_ISREG(info.st_mode):
                 raise CardError(f"{self.root / LOCK_NAME} must be a regular file")
 
+    def _same_directories(self, identity: dict[Path, tuple[int, int]]) -> bool:
+        """True only if root and archive/ are still the real directories recorded (never follows a swapped path)."""
+        if len(identity) != 2:
+            return False
+        for directory, expected in identity.items():
+            info = _lstat(directory)
+            if info is None or not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != expected:
+                return False
+        return True
+
     # reads (no lock, nothing created) ---------------------------------------
 
     def find(self, card_id: str) -> Path | None:
@@ -386,8 +399,10 @@ class CardStore:
 
         Every card is read and every new text computed and checked (status `done`) before anything is
         written, so a refusal, or a `change` that raises, leaves the store untouched. If a write fails,
-        the archive copies this call created are removed and the error propagates; live files are never
-        touched on failure. Not atomic across files: a crash between the writes and the unlinks leaves a
+        (or the post-write tree check fails) the archive copies this call created, and an `archive/` it
+        created, are removed and the original error propagates; live files are never touched on failure.
+        The rollback runs only while the root and `archive/` still lstat as the same real directories
+        (device, inode) recorded before the writes, else it skips every step; each step ignores OSError. Not atomic across files: a crash between the writes and the unlinks leaves a
         card both live and archived, which `find` refuses (no text is lost).
         """
         if not changes:
@@ -408,17 +423,33 @@ class CardStore:
                     raise CardError("an archived card must have status done")
                 plan.append((path, card_id, new_text))
             created: list[Path] = []
+            made_archive = False
+            identity: dict[Path, tuple[int, int]] = {}
             try:
+                if not self._check_dir(self.archive_dir):
+                    self.archive_dir.mkdir()
+                    made_archive = True
+                    self._check_dir(self.archive_dir)
+                for directory in (self.root, self.archive_dir):
+                    info = _lstat(directory)
+                    if info is not None:
+                        identity[directory] = (info.st_dev, info.st_ino)
                 for _, card_id, new_text in plan:
                     target = self.archive_path(card_id)
                     self.write(target, new_text)
                     created.append(target)
+                self._check_tree()
             except BaseException:
-                for target in created:
-                    with contextlib.suppress(OSError):
-                        target.unlink()
+                if self._same_directories(identity):
+                    for target in created:
+                        with contextlib.suppress(OSError):
+                            target.unlink()
+                    if made_archive:
+                        with contextlib.suppress(OSError):
+                            self.archive_dir.rmdir()
+                else:
+                    LOG.warning("archive_many rollback skipped: %s or %s changed identity", self.root, self.archive_dir)
                 raise
-            self._check_tree()
             for path, _, _ in plan:
                 path.unlink()
             return [new_text for _, _, new_text in plan]
