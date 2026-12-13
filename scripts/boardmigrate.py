@@ -7,16 +7,23 @@ text line of the board and of the archive is contained in a rendered card (or in
 `hygiene.text_loss` is empty, and with a `target` it writes the cards there, never inside `.masflow/`, then reads
 them back and runs both proofs again on the files. It fails closed with a result envelope and never writes
 `board.md`, `board_archive/`, `board_snapshot.json` or `.masflow/cards/`.
+
+`apply` is the only writer of the live workspace. It proves everything lock-free, asks the Human (`confirm`), writes a
+create-only backup of `board.md`, then under the card lock re-checks that nothing changed, creates every card and
+`cards/view.json` with `CardStore.create_new` (never replacing a file), reads them back, and regenerates `board.md`
+last. A failure after the first created file removes only the paths it created (matched by device and inode).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import stat
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import boardrender
 import cardstore
@@ -48,7 +55,7 @@ def envelope(status: str, summary: str, data: dict | None = None) -> dict:
 
 # --------------------------------------------------------------------------- reading
 
-def _read_utf8(path: Path, what: str) -> str:
+def _read_raw(path: Path, what: str) -> bytes:
     try:
         info = os.lstat(path)
     except OSError as exc:
@@ -58,11 +65,20 @@ def _read_utf8(path: Path, what: str) -> str:
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(descriptor, "rb") as handle:
-            return handle.read().decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise hygiene.HygieneError(f"{what} {path} is not valid UTF-8: {exc}") from exc
+            return handle.read()
     except OSError as exc:
         raise hygiene.HygieneError(f"cannot read {what} {path}: {exc}") from exc
+
+
+def _decode(raw: bytes, path: Path, what: str) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise hygiene.HygieneError(f"{what} {path} is not valid UTF-8: {exc}") from exc
+
+
+def _read_utf8(path: Path, what: str) -> str:
+    return _decode(_read_raw(path, what), path, what)
 
 
 def read_archive(state_dir: Path) -> dict[str, str]:
@@ -399,3 +415,315 @@ def migrate(state_dir: Path, target: Path | None = None, day: str | None = None)
 def _problem_summary(data: dict) -> str:
     parts = [f"{len(data[key])} {key}" for key in ("uncontained", "text_loss", "collisions") if data[key]]
     return "migration not proven: " + ", ".join(parts)
+
+
+# --------------------------------------------------------------------------- apply
+
+_FOLLOWUPS_SUFFIX = "-FOLLOWUPS"
+_STORY_LIMIT = 300
+_BACKUP_PREFIX = "board.pre-cards-"
+
+
+class _Refusal(Exception):
+    """A precondition of `apply` failed; nothing has been written."""
+
+    def __init__(self, summary: str, data: dict) -> None:
+        super().__init__(summary)
+        self.summary = summary
+        self.data = data
+
+
+@dataclass
+class _Proved:
+    board: bytes
+    board_text: str
+    archive: dict[str, str]
+    archive_sums: dict[str, str]
+    plan: Plan
+    cards: list[dict]
+    generated: str
+    root_set: set[str]
+    data: dict
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _archive_sums(state_dir: Path) -> dict[str, str]:
+    """File name -> sha256 of `board_archive/`; anything that is not a regular file is marked by its type."""
+    directory = Path(state_dir) / hygiene.CARD_ARCHIVE_DIR
+    try:
+        info = os.lstat(directory)
+    except FileNotFoundError:
+        return {}
+    if not stat.S_ISDIR(info.st_mode):
+        return {"!": f"not a directory ({stat.S_IFMT(info.st_mode)})"}
+    sums: dict[str, str] = {}
+    for path in sorted(directory.iterdir()):
+        mode = os.lstat(path).st_mode
+        if stat.S_ISREG(mode):
+            sums[path.name] = hashlib.sha256(_read_raw(path, "card archive file")).hexdigest()
+        else:
+            sums[path.name] = f"!{stat.S_IFMT(mode)}"
+    return sums
+
+
+def _foreign_entries(cards_dir: Path) -> list[str]:
+    """Entries of the store root (and its `archive/`) that are neither `*.md`, `archive/` nor `.lock`."""
+    foreign: list[str] = []
+    if not os.path.lexists(cards_dir):
+        return foreign
+    for entry in sorted(cards_dir.iterdir()):
+        is_archive = entry.name == cardstore.ARCHIVE_DIR and entry.is_dir() and not entry.is_symlink()
+        if is_archive or entry.name == cardstore.LOCK_NAME or entry.suffix == ".md":
+            continue
+        foreign.append(entry.name)
+    archive = cards_dir / cardstore.ARCHIVE_DIR
+    if archive.is_dir() and not archive.is_symlink():
+        foreign.extend(f"{cardstore.ARCHIVE_DIR}/{entry.name}" for entry in sorted(archive.iterdir())
+                       if entry.suffix != ".md")
+    return foreign
+
+
+def _prove(state_dir: Path, day: str) -> _Proved:
+    """Every lock-free proof and precondition of `apply`; raises `_Refusal` (or the errors of the readers)."""
+    import boardview  # lazy: boardview imports hygiene and cardstore
+
+    cards_dir = state_dir / "cards"
+    board = _read_raw(state_dir / BOARD_NAME, "board")
+    board_text = _decode(board, state_dir / BOARD_NAME, "board")
+    archive = read_archive(state_dir)
+    archive_sums = _archive_sums(state_dir)
+    plan = build(board_text, archive, day)
+    data = _data(plan, [path for path, _ in plan.cards], None)
+    data.update({"backup": None, "leftovers": []})
+    if plan.refused:
+        raise _Refusal(f"{len(plan.refused)} card(s) refused", data)
+    if os.path.lexists(cards_dir / boardrender.VIEW_NAME):
+        raise _Refusal(f"already migrated: {cards_dir / boardrender.VIEW_NAME} exists", data)
+    existing = CardStore(cards_dir).cards(include_archive=True)
+    foreign = _foreign_entries(cards_dir)
+    if foreign:
+        raise _Refusal("cards/ holds entries that are not card files: " + ", ".join(foreign), data)
+    on_board = {hygiene.card_key(card.raw_id) for card in hygiene.parse_board(board_text)}
+    planned_names = {Path(path).name for path, _ in plan.cards}
+    for _, card in existing:
+        if not card.id.endswith(_FOLLOWUPS_SUFFIX):
+            raise _Refusal(f"store card {card.id!r} is not a {_FOLLOWUPS_SUFFIX} card: migrate refuses to mix", data)
+        if hygiene.card_key(card.id) in on_board:
+            raise _Refusal(f"store card {card.id!r} is also on board.md", data)
+        if cardstore.file_name(card.id) in planned_names:
+            raise _Refusal(f"store card {card.id!r} has the file name of a planned card", data)
+    rendered = [cardstore.parse_card(text).to_render() for _, text in plan.cards]
+    rendered += [card.to_render() for _, card in existing]
+    data["uncontained"], data["text_loss"] = _proofs(state_dir, board_text, archive, rendered, plan.view)
+    if data["uncontained"] or data["text_loss"] or plan.collisions:
+        raise _Refusal(_problem_summary(data), data)
+    kind, _ = hygiene.snapshot_state(state_dir)
+    if kind != "verified":
+        raise _Refusal(f"board snapshot is {kind}: it must be verified before migrating", data)
+    generated = boardrender.render(rendered, boardview.safe_view(plan.view))
+    lost = hygiene.text_loss(hygiene.load_snapshot(state_dir), hygiene.build_snapshot(state_dir, generated))
+    if lost:
+        raise _Refusal("the generated board would lose text of the snapshot: " + ", ".join(i.id for i in lost), data)
+    root_set = _list_files(cards_dir) if os.path.lexists(cards_dir) else set()
+    return _Proved(board, board_text, archive, archive_sums, plan, rendered, generated, root_set, data)
+
+
+def _write_backup(path: Path, raw: bytes) -> None:
+    """Create-only copy of the board; a partial file is removed by identity."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    made = os.fstat(descriptor)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        _unlink_if_same(path, (made.st_dev, made.st_ino))
+        raise
+
+
+def _unlink_if_same(path: Path, identity: tuple[int, int]) -> None:
+    try:
+        info = os.lstat(path)
+        if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == identity:
+            os.unlink(path)
+    except OSError as exc:
+        LOG.warning("rollback: %s not removed: %s", path, exc)
+
+
+def _dir_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
+
+
+def _rollback(created: dict[Path, tuple[int, int]], archive_dir: Path, archive_identity: tuple[int, int] | None) -> None:
+    for path, identity in reversed(list(created.items())):
+        _unlink_if_same(path, identity)
+    if archive_identity is not None and _dir_identity(archive_dir) == archive_identity:
+        try:
+            archive_dir.rmdir()
+        except OSError as exc:
+            LOG.warning("rollback: %s not removed: %s", archive_dir, exc)
+
+
+def _leftovers(state_dir: Path, backup: Path) -> list[str]:
+    cards_dir = state_dir / "cards"
+    found = [str(path) for path in (cards_dir, cards_dir / cardstore.LOCK_NAME, backup) if os.path.lexists(path)]
+    for directory in (cards_dir, cards_dir / cardstore.ARCHIVE_DIR):
+        if directory.is_dir() and not directory.is_symlink():
+            found.extend(str(path) for path in sorted(directory.glob("*.tmp")))
+    return found
+
+
+def _changed_since(state_dir: Path, proved: _Proved) -> str | None:
+    """Why the board or the stores differ from what was proved, or None. The card lock is held."""
+    cards_dir = state_dir / "cards"
+    if _read_raw(state_dir / BOARD_NAME, "board") != proved.board:
+        return f"{BOARD_NAME} changed"
+    if os.path.lexists(cards_dir / boardrender.VIEW_NAME):
+        return f"{boardrender.VIEW_NAME} appeared"
+    if _list_files(cards_dir) != proved.root_set:
+        return "cards/ changed"
+    for path, _ in proved.plan.cards:
+        if os.path.lexists(cards_dir / path):
+            return f"{path} appeared"
+    if _archive_sums(state_dir) != proved.archive_sums:
+        return f"{hygiene.CARD_ARCHIVE_DIR}/ changed"
+    return None
+
+
+def _read_back(state_dir: Path, store: CardStore, proved: _Proved) -> str | None:
+    """Why the files on disk are not the plan (cause text), or None when both proofs hold on them."""
+    import boardview
+
+    cards_dir = state_dir / "cards"
+    planned = {path for path, _ in proved.plan.cards}
+    if _list_files(cards_dir) != proved.root_set | planned | {boardrender.VIEW_NAME}:
+        return "files read back differ from the plan"
+    loaded = [card.to_render() for _, card in store.cards(include_archive=True)]
+    view = boardrender.load_view(cards_dir)
+    if view is None or len(loaded) != len(proved.cards):
+        return "cards or view read back differ from the plan"
+    uncontained, lost = _proofs(state_dir, proved.board_text, proved.archive, loaded, view)
+    if uncontained or lost:
+        return f"read-back proof failed: {len(uncontained)} uncontained, {len(lost)} text_loss"
+    if boardview.expected(state_dir) != proved.generated:
+        return "the view rendered from the files differs from the proved view"
+    return None
+
+
+def _create_all(state_dir: Path, store: CardStore, proved: _Proved, created: dict[Path, tuple[int, int]],
+                archive_made: list[tuple[int, int]]) -> None:
+    import boardview
+
+    cards_dir = state_dir / "cards"
+    archive_absent = not os.path.lexists(store.archive_dir)
+    for path, text in sorted(proved.plan.cards):
+        target = cards_dir / path
+        try:
+            created[target] = store.create_new(target, text)
+        finally:
+            if archive_absent and not archive_made and target.parent == store.archive_dir:
+                identity = _dir_identity(store.archive_dir)
+                if identity is not None:
+                    archive_made.append(identity)
+    view_path = cards_dir / boardrender.VIEW_NAME
+    created[view_path] = store.create_new(view_path, json.dumps(proved.plan.view, ensure_ascii=False, indent=2) + "\n")
+    cause = _read_back(state_dir, store, proved)
+    if cause:
+        raise CardError(cause)
+    if _read_raw(state_dir / BOARD_NAME, "board") != proved.board:
+        raise CardError(f"{BOARD_NAME} changed while the cards were written")
+    boardview.write_view(state_dir, boardview.expected(state_dir))
+
+
+def _write_cards(state_dir: Path, proved: _Proved, backup: Path) -> tuple[str, dict]:
+    """Steps 5 of `apply`: (outcome, envelope). Anything written is removed again on failure."""
+    data = proved.data
+    store = CardStore(state_dir / "cards")
+    created: dict[Path, tuple[int, int]] = {}
+    archive_made: list[tuple[int, int]] = []
+    try:
+        with store.locked():
+            cause = _changed_since(state_dir, proved)
+            if cause is None:
+                try:
+                    _create_all(state_dir, store, proved, created, archive_made)
+                except Exception as exc:  # any failure after the first write: undo exactly what was created
+                    _rollback(created, store.archive_dir, archive_made[0] if archive_made else None)
+                    LOG.warning("board migration rolled back: %s", exc)
+                    data["leftovers"] = _leftovers(state_dir, backup)
+                    return "rolled_back", envelope("needs_human", f"migration rolled back: {exc}", data)
+    except (hygiene.HygieneError, CardError, OSError) as exc:
+        cause = str(exc)
+    if cause is not None:
+        LOG.warning("board migration refused, changed during confirmation: %s", cause)
+        data["leftovers"] = _leftovers(state_dir, backup)
+        return "changed_during_confirm", envelope("rejected", f"changed during confirmation: {cause}", data)
+    return "migrated", envelope("success", f"{len(proved.plan.cards)} card(s) written to {state_dir / 'cards'}", data)
+
+
+def _record(state_dir: Path, outcome: str, result: dict, story: object, backup: Path, count: int) -> str | None:
+    """One ASCII `board_migrate` event, written after the card lock is released; the error text, or None."""
+    name = " ".join(story.split())[:_STORY_LIMIT] if isinstance(story, str) and story.strip() else None
+    event = {"ts": _utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"), "story": name, "agent": "masflow",
+             "mode": "board_migrate", "status": result["status"], "outcome": outcome, "cards": count,
+             "backup": backup.name, "message": f"board_migrate: {outcome}"}
+    try:
+        with state.locked(state_dir):
+            state.append_ascii_event(state_dir, event)
+    except Exception as exc:  # the files are already in their final state: report, never undo
+        LOG.warning("board_migrate: event not recorded: %s", exc)
+        return str(exc)
+    return None
+
+
+def apply(state_dir: Path, confirm: Callable[[str, str], bool] | None, day: str | None = None,
+          story: str | None = None) -> dict:
+    """Migrate the live `board.md` and `board_archive/` into `cards/` after proof and Human confirmation.
+
+    `story` is the story id of the handoff (None when idle); it only goes into the audit event.
+    """
+    state_dir = Path(state_dir)
+    day = day or date.today().isoformat()
+    try:
+        proved = _prove(state_dir, day)
+    except _Refusal as refusal:
+        LOG.info("board migrate --apply refused: %s", refusal.summary)
+        return envelope("rejected", refusal.summary, refusal.data)
+    except (hygiene.HygieneError, CardError, ValueError, OSError) as exc:
+        LOG.info("board migrate --apply refused: %s", exc)
+        return envelope("rejected", f"cannot migrate: {exc}")
+    count = len(proved.plan.cards)
+    if confirm is None:
+        return envelope("rejected", "migrate --apply needs a terminal to confirm; nothing was written", proved.data)
+    question = (f"Migrate board.md and board_archive/ into {count} card file(s) under {state_dir / 'cards'}? "
+                f"A backup of board.md is kept. Type exactly MIGRATE {count} to proceed:")
+    if confirm(f"MIGRATE {count}", question) is not True:
+        return envelope("rejected", "not confirmed; nothing was written", proved.data)
+    backup = state_dir / f"{_BACKUP_PREFIX}{_utcnow().strftime('%Y%m%dT%H%M%S')}.md"
+    proved.data["backup"] = str(backup)
+    try:
+        _write_backup(backup, proved.board)
+    except OSError as exc:
+        return envelope("needs_human", f"cannot write the backup {backup}: {exc}", proved.data)
+    outcome, result = _write_cards(state_dir, proved, backup)
+    problems: list[str] = []
+    event_error = _record(state_dir, outcome, result, story, backup, count if outcome == "migrated" else 0)
+    if event_error:
+        problems.append(f"audit event not recorded: {event_error}")
+    if outcome == "migrated":
+        try:
+            hygiene.advance_snapshot(state_dir, proved.generated)
+        except (hygiene.HygieneError, OSError) as exc:
+            problems.append(f"board snapshot not advanced: {exc}")
+        LOG.info("board migrated in place: %d card(s), backup %s", count, backup)
+    if problems and outcome == "migrated":
+        return envelope("warnings", f"{result['summary']}; " + "; ".join(problems), result["data"])
+    return result

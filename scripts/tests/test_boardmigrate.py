@@ -2,18 +2,24 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import shutil
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import board  # noqa: E402
 import boardmigrate  # noqa: E402
 import boardrender  # noqa: E402
+import boardview  # noqa: E402
 import cardstore  # noqa: E402
 import hygiene  # noqa: E402
+import state  # noqa: E402
 
 DAY = "2026-01-02"
 
@@ -310,6 +316,319 @@ class TargetTest(MigrateCase):
         self.assertEqual(before, tree(self.workspace))
         self.assertFalse((self.state / "cards").exists())
         self.assertTrue(os.path.isfile(self.out / "view.json"))
+
+
+class ApplyTest(MigrateCase):
+    """`apply`: proof first, confirmation, create-only writes under the card lock, rollback by identity."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.reset()
+
+    def reset(self, board_text: str = WORKSPACE_BOARD) -> None:
+        shutil.rmtree(self.state)
+        self.state.mkdir(parents=True)
+        self.put_board(board_text)
+        self.put_archive("D-1.md", "archived detail\n")
+        hygiene.accept(self.state, {}, [], hygiene.enabled_rules({}), [], "seed", board_text=board_text)
+
+    @property
+    def cards(self) -> Path:
+        return self.state / "cards"
+
+    def events(self) -> list[dict]:
+        return [event for event in state.read_events(self.state) if event.get("mode") == "board_migrate"]
+
+    def backups(self) -> list[Path]:
+        return sorted(self.state.glob("board.pre-cards-*.md"))
+
+    def apply(self, confirm=None, **kwargs) -> dict:
+        confirm = confirm if confirm is not None else (lambda expected, question: True)
+        return boardmigrate.apply(self.state, confirm, day=DAY, **kwargs)
+
+    def assert_refused_untouched(self, result: dict, called: list) -> None:
+        self.assertEqual("rejected", result["status"], result)
+        self.assertEqual([], called)
+        self.assertEqual([], self.events())
+        self.assertEqual([], self.backups())
+
+    def test_apply_writes_cards_view_backup_and_snapshot(self) -> None:
+        old = (self.state / "board.md").read_bytes()
+        result = self.apply()
+        self.assertEqual("success", result["status"], result)
+        self.assertEqual(boardview.expected(self.state), (self.state / "board.md").read_text("utf-8"))
+        self.assertTrue(boardview.is_active(self.state))
+        self.assertEqual([old], [path.read_bytes() for path in self.backups()])
+        self.assertEqual("verified", hygiene.snapshot_state(self.state)[0])
+        events = self.events()
+        self.assertEqual(1, len(events))
+        self.assertEqual("migrated", events[0]["outcome"])
+        self.assertEqual(4, events[0]["cards"])
+        self.assertRegex(events[0]["ts"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertIsNone(events[0]["story"])
+        self.assertTrue((self.cards / "archive" / "D-1.md").is_file())
+
+    def test_apply_writes_only_through_create_new(self) -> None:
+        recorded: list[Path] = []
+        real = cardstore.CardStore.create_new
+
+        def recording(store, path, text):
+            recorded.append(path)
+            return real(store, path, text)
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("apply must write only through create_new")
+
+        with mock.patch.object(cardstore.CardStore, "create_new", recording), \
+                mock.patch.object(cardstore.CardStore, "write", forbidden), \
+                mock.patch.object(cardstore.CardStore, "create", forbidden):
+            result = self.apply()
+        self.assertEqual("success", result["status"], result)
+        planned = {self.cards / path for path, _ in boardmigrate.build(WORKSPACE_BOARD, {"D-1.md": "archived detail\n"}, DAY).cards}
+        self.assertEqual(planned | {self.cards / "view.json"}, set(recorded))
+
+    def test_apply_keeps_existing_followup_cards(self) -> None:
+        board.followup(cardstore.CardStore(self.cards), "X", "a note", {})
+        kept = (self.cards / "X-FOLLOWUPS.md").read_bytes()
+        result = self.apply()
+        self.assertEqual("success", result["status"], result)
+        self.assertEqual(kept, (self.cards / "X-FOLLOWUPS.md").read_bytes())
+        self.assertIn("[X-FOLLOWUPS]", (self.state / "board.md").read_text("utf-8"))
+
+    def test_apply_proves_before_asking(self) -> None:
+        called: list = []
+
+        def confirm(expected: str, question: str) -> bool:
+            called.append(expected)
+            return True
+
+        real = boardrender.render_card
+
+        def dropping(card: dict) -> str:
+            return "\n".join(line for line in real(card).split("\n") if "more detail" not in line)
+
+        def run_dropping() -> dict:
+            with mock.patch.object(boardrender, "render_card", dropping):
+                return self.apply(confirm)
+
+        def store_card_in_board() -> dict:
+            self.reset(WORKSPACE_BOARD + "- [Z-FOLLOWUPS] already here\n")
+            board.followup(cardstore.CardStore(self.cards), "Z", "n", {})
+            return self.apply(confirm)
+
+        def unverified() -> dict:
+            (self.state / "board_snapshot.json").unlink()
+            return self.apply(confirm)
+
+        def view_json() -> dict:
+            self.cards.mkdir()
+            (self.cards / "view.json").write_text("{}", encoding="utf-8")
+            return self.apply(confirm)
+
+        def foreign_entry() -> dict:
+            self.cards.mkdir()
+            (self.cards / "I-1.md.tmp").write_text("x", encoding="utf-8")
+            return self.apply(confirm)
+
+        def other_store_card() -> dict:
+            cardstore.CardStore(self.cards).create("S-1", cardstore.format_card("S-1", "t", "inbox", {}, ""))
+            return self.apply(confirm)
+
+        cases = {"uncontained": run_dropping, "store card in board": store_card_in_board,
+                 "unverified snapshot": unverified, "view.json": view_json, "foreign entry": foreign_entry,
+                 "store card that is not a followup": other_store_card}
+        for name, case in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                result = case()
+                self.assert_refused_untouched(result, called)
+        self.reset()
+        self.cards.mkdir()
+        (self.cards / "I-1.md.tmp").write_text("x", encoding="utf-8")
+        self.assertIn("I-1.md.tmp", self.apply(confirm)["summary"])
+
+    def test_apply_refuses_store_card_in_board(self) -> None:
+        self.reset(WORKSPACE_BOARD + "- [Z-FOLLOWUPS] already here\n")
+        board.followup(cardstore.CardStore(self.cards), "Z", "n", {})
+        before = tree(self.workspace)
+        result = self.apply()
+        self.assertEqual("rejected", result["status"], result)
+        self.assertIn("also on board.md", result["summary"])
+        self.assertEqual(before, tree(self.workspace))
+        self.assertEqual([], self.events())
+
+    def test_apply_refuses_failed_proof_writes_nothing(self) -> None:
+        before = tree(self.workspace)
+        real = boardrender.render_card
+
+        def dropping(card: dict) -> str:
+            return "\n".join(line for line in real(card).split("\n") if "more detail" not in line)
+
+        with mock.patch.object(boardrender, "render_card", dropping):
+            result = self.apply()
+        self.assertEqual("rejected", result["status"], result)
+        self.assertEqual(1, len(result["data"]["uncontained"]))
+        self.assertEqual(before, tree(self.workspace))
+        self.assertEqual([], self.events())
+
+    def test_apply_refuses_wrong_or_missing_confirmation(self) -> None:
+        before = tree(self.workspace)
+        asked: list[tuple[str, str]] = []
+
+        def answering(value):
+            def confirm(expected: str, question: str):
+                asked.append((expected, question))
+                return value
+            return confirm
+
+        for value in (False, None, 1, "MIGRATE 4"):
+            with self.subTest(answer=value):
+                result = boardmigrate.apply(self.state, answering(value), day=DAY)
+                self.assertEqual("rejected", result["status"], result)
+        self.assertEqual({"MIGRATE 4"}, {expected for expected, _ in asked})
+        missing = boardmigrate.apply(self.state, None, day=DAY)
+        self.assertEqual("rejected", missing["status"], missing)
+        self.assertIn("needs a terminal", missing["summary"])
+        self.assertEqual(before, tree(self.workspace))
+        self.assertEqual([], self.events())
+
+    def test_apply_refuses_unverified_snapshot(self) -> None:
+        for name, damage in (("missing", lambda: (self.state / "board_snapshot.json").unlink()),
+                             ("altered", lambda: (self.state / "board_snapshot.json").write_text("{}", encoding="utf-8"))):
+            with self.subTest(snapshot=name):
+                self.reset()
+                damage()
+                before = tree(self.workspace)
+                result = self.apply()
+                self.assertEqual("rejected", result["status"], result)
+                self.assertIn("snapshot", result["summary"])
+                self.assertEqual(before, tree(self.workspace))
+                self.assertEqual([], self.events())
+
+    def test_apply_refuses_board_or_store_changed_during_confirm(self) -> None:
+        def edit_board() -> None:
+            with (self.state / "board.md").open("a", encoding="utf-8") as handle:
+                handle.write("  an extra line\n")
+
+        def planted_card() -> None:
+            self.cards.mkdir(exist_ok=True)
+            (self.cards / "I-1.md").write_text("mine\n", encoding="utf-8")
+
+        def planted_view() -> None:
+            self.cards.mkdir(exist_ok=True)
+            (self.cards / "view.json").write_text("{}", encoding="utf-8")
+
+        def edit_archive() -> None:
+            (self.state / "board_archive" / "D-1.md").write_text("edited\n", encoding="utf-8")
+
+        def add_archive() -> None:
+            self.put_archive("NEW.md", "new\n")
+
+        for name, change in (("board", edit_board), ("planted card", planted_card), ("view.json", planted_view),
+                             ("archive edit", edit_archive), ("archive add", add_archive)):
+            with self.subTest(change=name):
+                self.reset()
+
+                def confirm(expected: str, question: str) -> bool:
+                    change()
+                    return True
+
+                result = self.apply(confirm)
+                self.assertEqual("rejected", result["status"], result)
+                self.assertIn("changed during confirmation", result["summary"])
+                self.assertEqual(["changed_during_confirm"], [event["outcome"] for event in self.events()])
+                self.assertEqual(0, self.events()[0]["cards"])
+                files = {str(path.relative_to(self.cards)) for path in self.cards.rglob("*") if path.is_file()}
+                self.assertLessEqual(files, {".lock", "I-1.md", "view.json"})
+                self.assertFalse((self.cards / "archive").exists())
+                self.assertFalse((self.cards / "CARDS-1.md").exists())
+                self.assertIn(str(self.cards), result["data"]["leftovers"])
+                self.assertIn(str(self.backups()[0]), result["data"]["leftovers"])
+                if name == "planted card":
+                    self.assertEqual("mine\n", (self.cards / "I-1.md").read_text("utf-8"))
+                if name == "view.json":
+                    self.assertEqual("{}", (self.cards / "view.json").read_text("utf-8"))
+        self.reset()
+        stamps = iter(datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=second) for second in range(100))
+        with mock.patch.object(boardmigrate, "_utcnow", lambda: next(stamps)):
+            changed = self.apply(lambda expected, question: edit_board() or True)
+            asked: list[str] = []
+            second = self.apply(lambda expected, question: asked.append(expected) or False)
+        self.assertEqual("rejected", changed["status"])
+        self.assertEqual(["MIGRATE 4"], asked)
+        self.assertEqual("rejected", second["status"])
+        self.assertIn("not confirmed", second["summary"])
+
+    def test_apply_refuses_planted_or_symlinked_view_json(self) -> None:
+        elsewhere = self.workspace / "elsewhere.json"
+        elsewhere.write_text("outside\n", encoding="utf-8")
+
+        def plant_regular() -> None:
+            self.cards.mkdir(exist_ok=True)
+            (self.cards / "view.json").write_text("{}", encoding="utf-8")
+
+        def plant_link() -> None:
+            self.cards.mkdir(exist_ok=True)
+            (self.cards / "view.json").symlink_to(elsewhere)
+
+        for name, plant in (("regular", plant_regular), ("symlink", plant_link)):
+            for when in ("before", "from the confirmation"):
+                with self.subTest(kind=name, when=when):
+                    self.reset()
+                    called: list = []
+                    if when == "before":
+                        plant()
+                        result = self.apply(lambda expected, question: called.append(expected) or True)
+                        self.assertEqual([], called)
+                        self.assertIn("already migrated", result["summary"])
+                    else:
+                        def confirm(expected: str, question: str) -> bool:
+                            plant()
+                            return True
+
+                        result = self.apply(confirm)
+                        self.assertIn("changed during confirmation", result["summary"])
+                    self.assertEqual("rejected", result["status"], result)
+                    self.assertEqual("outside\n", elsewhere.read_text("utf-8"))
+                    link = self.cards / "view.json"
+                    self.assertEqual(name == "symlink", link.is_symlink())
+                    self.assertEqual("{}" if name == "regular" else "outside\n", link.read_text("utf-8"))
+
+    def test_apply_rolls_back_on_readback_mismatch(self) -> None:
+        old = (self.state / "board.md").read_bytes()
+        with mock.patch.object(boardmigrate, "_read_back", return_value="forced mismatch"):
+            result = self.apply()
+        self.assertEqual("needs_human", result["status"], result)
+        self.assertEqual(old, (self.state / "board.md").read_bytes())
+        self.assertEqual({".lock"}, {path.name for path in self.cards.iterdir()})
+        self.assertEqual(["rolled_back"], [event["outcome"] for event in self.events()])
+        self.assertIn(str(self.cards), result["data"]["leftovers"])
+        self.assertEqual([old], [path.read_bytes() for path in self.backups()])
+
+        self.reset()
+
+        def swap(*args, **kwargs):
+            (self.cards / "I-1.md").unlink()
+            (self.cards / "I-1.md").write_text("foreign\n", encoding="utf-8")
+            return "forced mismatch"
+
+        with mock.patch.object(boardmigrate, "_read_back", swap):
+            result = self.apply()
+        self.assertEqual("needs_human", result["status"], result)
+        self.assertEqual({".lock", "I-1.md"}, {path.name for path in self.cards.iterdir()})
+        self.assertEqual("foreign\n", (self.cards / "I-1.md").read_text("utf-8"))
+        self.assertEqual(old, (self.state / "board.md").read_bytes())
+        self.assertIn(str(self.backups()[0]), result["data"]["leftovers"])
+
+    def test_apply_event_story_is_ascii_and_clipped(self) -> None:
+        result = self.apply(story="é\n" + "x" * 400)
+        self.assertEqual("success", result["status"], result)
+        raw = (self.state / "events.jsonl").read_bytes()
+        raw.decode("ascii")
+        story = self.events()[0]["story"]
+        self.assertEqual(300, len(story))
+        self.assertTrue(story.startswith("é x"))
+        self.assertIsNotNone(re.match(r"^\d{8}T\d{6}$", self.backups()[0].stem[len("board.pre-cards-"):]))
 
 
 if __name__ == "__main__":

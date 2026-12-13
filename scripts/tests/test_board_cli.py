@@ -305,6 +305,64 @@ class BoardCliTest(CliCase):
         self.assertEqual(self.tree(), tree)
         self.assertEqual(self.events_bytes(), events)
 
+    # ------------------------------------------------------------------ CARDS-2 slice 4: migrate --apply, audit log
+
+    def test_card_write_refused_when_events_is_symlink(self):
+        outside = self.root / "outside.jsonl"
+        outside.write_text("keep\n", encoding="utf-8")
+        events = self.state / "events.jsonl"
+        if events.exists():
+            events.unlink()
+        events.symlink_to(outside)
+        before = self.tree()
+        code, output = self.run_cli("board", "add", "C-1", "--title", "First")
+        self.assertEqual(code, 1, output)
+        result = json.JSONDecoder().raw_decode(output)[0]
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(self.tree(), before)
+        self.assertFalse((self.state / "cards").exists())
+        self.assertEqual(outside.read_text(encoding="utf-8"), "keep\n")
+        code, output = self.run_cli("board", "migrate", "--apply")
+        self.assertEqual(code, 1, output)
+        self.assertEqual(json.JSONDecoder().raw_decode(output)[0]["status"], "error")
+        self.assertFalse((self.state / "cards").exists())
+
+    def test_migrate_apply_and_target_exclusive(self):
+        before = self.tree()
+        result = self.envelope("migrate", "--apply", "--target", str(self.root / "out"), expect=2)
+        self.assertEqual(result["status"], "rejected")
+        self.assertIn("exclusive", result["summary"])
+        self.assertEqual(self.tree(), before)
+        self.assertFalse((self.root / "out").exists())
+
+    def test_migrate_apply_abbreviation_refused(self):
+        before = self.tree()
+        code, _ = self.run_cli("board", "migrate", "--appl")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.tree(), before)
+
+    def test_migrate_apply_without_confirm_is_rejected(self):
+        before = self.tree()
+        result = self.envelope("migrate", "--apply", expect=2)
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(self.tree(), before)
+        args = argparse.Namespace(board_command="migrate", apply=True, target=None)
+        result = boardcli.run(self.state, args)
+        self.assertEqual(result["status"], "rejected")
+        self.assertIn("needs a terminal", result["summary"])
+        self.assertEqual(self.tree(), before)
+
+    def test_migrate_apply_event_carries_handoff_story(self):
+        handoff = self.state / "handoff.md"
+        handoff.write_text(state.update_front_matter(handoff.read_text(encoding="utf-8"), {"story": "HU-9"}),
+                           encoding="utf-8")
+        args = argparse.Namespace(board_command="migrate", apply=True, target=None, confirm=lambda e, q: True)
+        result = boardcli.run(self.state, args)
+        self.assertIn(result["status"], ("success", "warnings"), result)
+        events = [e for e in state.read_events(self.state) if e.get("mode") == "board_migrate"]
+        self.assertEqual([e["story"] for e in events], ["HU-9"])
+        self.assertTrue((self.state / "cards" / "view.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

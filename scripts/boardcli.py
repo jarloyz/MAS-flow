@@ -84,6 +84,8 @@ def register(sub) -> None:
 
     migrate = command("migrate", "check board.md -> cards (check-only unless --target is outside the state dir)")
     migrate.add_argument("--target", type=Path, help="write the cards into this directory")
+    migrate.add_argument("--apply", action="store_true",
+                         help="migrate the live board.md into cards/ after a typed confirmation (exclusive with --target)")
 
 
 def _store(state_dir: Path) -> CardStore:
@@ -131,7 +133,21 @@ def _dispatch(state_dir: Path, args: argparse.Namespace) -> dict | str:
         return board.query(_store(state_dir), status=args.status, cap=args.cap, fields=names, notes=args.notes)
     if name == "render":
         return _render(state_dir, args)
+    if getattr(args, "apply", False):
+        if args.target is not None:
+            raise ValueError("--apply and --target are exclusive")
+        return boardmigrate.apply(state_dir, getattr(args, "confirm", None), story=_story(state_dir))
     return boardmigrate.migrate(state_dir, args.target)
+
+
+def _story(state_dir: Path) -> str | None:
+    """The story id of the handoff front matter; None when idle, missing or unreadable (the id is untrusted text)."""
+    try:
+        meta, _ = state.split_front_matter((Path(state_dir) / "handoff.md").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    story = meta.get("story")
+    return story if isinstance(story, str) and story.strip() else None
 
 
 _AUDITED = frozenset({"add", "note", "set", "move", "close", "followup"})
@@ -192,9 +208,25 @@ def _regenerate(state_dir: Path, command: str, result: dict, before: str | None)
     return result
 
 
+def _event_log_refusal(state_dir: Path, args: argparse.Namespace) -> dict | None:
+    """An `error` envelope when events.jsonl is not a regular file and the command would write (checked first)."""
+    command = args.board_command
+    if command not in _AUDITED and not (command == "migrate" and getattr(args, "apply", False)):
+        return None
+    try:
+        state.check_event_log(state_dir)
+    except state.EventLogError as exc:
+        LOG.warning("board %s: event log refused: %s", command, exc)
+        return board.envelope("error", f"audit log refused, nothing written: {exc}")
+    return None
+
+
 def run(state_dir: Path, args: argparse.Namespace) -> dict | str:
     try:
         state_dir = Path(state_dir)
+        refused = _event_log_refusal(state_dir, args)
+        if refused is not None:
+            return refused
         before = _view_before(state_dir) if args.board_command in _AUDITED else None
         result = _dispatch(state_dir, args)
         if not isinstance(result, dict):
