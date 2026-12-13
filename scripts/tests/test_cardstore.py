@@ -1,0 +1,289 @@
+from __future__ import annotations
+
+import multiprocessing
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import cardstore  # noqa: E402
+import state  # noqa: E402
+from cardstore import CardError, CardStore  # noqa: E402
+
+CARD = (
+    "---\nid: A-1\ntitle: First card\nstatus: ready\ncap: CAP-X-01\ntrack: fast\n"
+    "# a comment\nweird_key:   keep  me \n---\nBody line one.\n\n  - 2026-01-01 older note\n"
+)
+
+
+def card_text(card_id: str = "A-1", status: str = "ready", title: str = "T") -> str:
+    return cardstore.format_card(card_id, title, status, {})
+
+
+def _append_worker(root: str, count: int, tag: str) -> None:
+    store = CardStore(Path(root))
+    for number in range(count):
+        store.update("A-1", lambda text, n=number: cardstore.append_note(text, f"{tag}{n}", "2026-02-02"))
+
+
+class CardstoreTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "cards"
+
+    def make(self, card_id: str = "A-1", status: str = "ready") -> CardStore:
+        store = CardStore(self.root)
+        store.create(card_id, card_text(card_id, status))
+        return store
+
+    # codec ------------------------------------------------------------------
+
+    def test_parse_reads_english_fields_and_body(self) -> None:
+        card = cardstore.parse_card(CARD)
+        self.assertEqual((card.id, card.title, card.status), ("A-1", "First card", "ready"))
+        self.assertEqual(card.fields, {"cap": "CAP-X-01", "track": "fast"})
+        self.assertEqual(card.extra, {"weird_key": "keep  me"})
+        self.assertEqual(card.body, "Body line one.\n\n  - 2026-01-01 older note\n")
+        self.assertEqual(card.to_render()["fields"], {"cap": "CAP-X-01", "track": "fast"})
+
+    def test_unknown_fields_survive_set_field(self) -> None:
+        changed = cardstore.set_field(CARD, "track", "full")
+        self.assertIn("track: full\n", changed)
+        self.assertIn("# a comment\nweird_key:   keep  me \n", changed)
+        inserted = cardstore.set_field(CARD, "owner", "ana")
+        self.assertIn("weird_key:   keep  me \nowner: ana\n---\n", inserted)
+        self.assertEqual(cardstore.parse_card(inserted).fields["owner"], "ana")
+
+    def test_quoted_values_round_trip(self) -> None:
+        values = ['a "q" b', "back\\slash", "a: b", "a#b", "a · b", "-lead", "null", "~", '"x', "'x",
+                  "a #b", " edge", "edge ", "", "'q'", '"d"', "''", "naïve", "[x, y]"]
+        for value in values:
+            with self.subTest(value=value):
+                text = cardstore.format_card("A-1", value, "ready", {"next": value})
+                card = cardstore.parse_card(text)
+                self.assertEqual((card.title, card.fields.get("next", "")), (value, value))
+        self.assertIsNone(cardstore.decode_value("null"))
+        self.assertEqual(cardstore.decode_value("'it''s'"), "it's")
+
+    def test_set_field_keeps_body_bytes(self) -> None:
+        body = CARD.split("\n---\n", 1)[1]
+        changed = cardstore.set_field(CARD, "title", "New: title")
+        self.assertTrue(changed.endswith("\n---\n" + body))
+        self.assertEqual(cardstore.set_field(CARD, "status", "done").split("\n---\n", 1)[1], body)
+        with self.assertRaises(CardError):
+            cardstore.set_field(CARD, "status", "nope")
+        with self.assertRaises(CardError):
+            cardstore.set_field(CARD, "id", "B")
+        with self.assertRaises(CardError):
+            cardstore.set_field(CARD, "title", "a\nb")
+
+    def test_append_note_keeps_previous_bytes(self) -> None:
+        noted = cardstore.append_note(CARD, "new · note", "2026-03-03")
+        self.assertTrue(noted.startswith(CARD))
+        self.assertEqual(noted[len(CARD):], "  - 2026-03-03 new · note\n")
+        bare = cardstore.append_note("x", "n", "d")
+        self.assertEqual(bare, "x\n  - d n\n")
+        for bad in ("a\nb", "a b", "a\x00b", ""):
+            with self.assertRaises(CardError):
+                cardstore.append_note(CARD, bad, "2026-03-03")
+
+    def test_parse_refuses_bad_front_matter(self) -> None:
+        good = "---\nid: A\ntitle: T\nstatus: ready\n---\n"
+        cardstore.parse_card(good)
+        cases = {
+            "unclosed": "---\nid: A\ntitle: T\nstatus: ready\n",
+            "no front matter": "id: A\n",
+            "missing key": "---\nid: A\nstatus: ready\n---\n",
+            "bad status": "---\nid: A\ntitle: T\nstatus: wip\n---\n",
+            "duplicate": "---\nid: A\ntitle: T\ntitle: U\nstatus: ready\n---\n",
+            "no colon": "---\nid: A\ntitle: T\nstatus: ready\njunk\n---\n",
+            "empty id": "---\nid:\ntitle: T\nstatus: ready\n---\n",
+            "bad quote": '---\nid: A\ntitle: "T\\q"\nstatus: ready\n---\n',
+        }
+        for sep in ("\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", " ", " ", "\x00", "\t"):
+            cases["sep " + repr(sep)] = good.replace("title: T", f"title: a{sep}b")
+        for name, text in cases.items():
+            with self.subTest(name=name), self.assertRaises(CardError):
+                cardstore.parse_card(text)
+
+    # files ------------------------------------------------------------------
+
+    def test_odd_id_file_names_do_not_collide(self) -> None:
+        names = {cardstore.file_name(i) for i in ("A/B", "A_B", "A-B")}
+        self.assertEqual(len(names), 3)
+        store = CardStore(self.root)
+        for odd in ("A/B", "A_B", "A-B"):
+            store.create(odd, card_text(odd))
+        stem = cardstore.file_name("A/B")[:-3]
+        with self.assertRaises(CardError):
+            store.create(stem, card_text(stem))
+        with self.assertRaises(CardError):
+            store.read(stem)
+        self.assertEqual(store.read("A/B")[1].id, "A/B")
+        self.assertFalse(cardstore.valid_new_id("A/B"))
+        self.assertFalse(cardstore.valid_new_id("-x"))
+        self.assertFalse(cardstore.valid_new_id("a\n"))
+        self.assertTrue(cardstore.valid_new_id("CARDS-1.a+b_c"))
+
+    def test_read_refuses_id_mismatch_symlink_non_utf8(self) -> None:
+        store = self.make()
+        (self.root / "B-2.md").write_text(card_text("A-1"), encoding="utf-8")
+        with self.assertRaises(CardError):
+            store.read("B-2")
+        with self.assertRaises(CardError):
+            store.cards()
+        (self.root / "B-2.md").unlink()
+        (self.root / "C-3.md").symlink_to(self.root / "A-1.md")
+        with self.assertRaises(CardError):
+            store.read("C-3")
+        with self.assertRaises(CardError):
+            store.cards()
+        (self.root / "C-3.md").unlink()
+        (self.root / "A-1.md").write_bytes(b"---\nid: A-1\ntitle: \xff\nstatus: ready\n---\n")
+        with self.assertRaises(CardError):
+            store.read("A-1")
+        with self.assertRaises(CardError):
+            store.read("missing")
+
+    def test_card_both_live_and_archived_is_refused(self) -> None:
+        store = self.make()
+        store.archive("A-1", lambda t: cardstore.set_field(t, "status", "done"))
+        self.assertFalse((self.root / "A-1.md").exists())
+        self.assertEqual(store.read("A-1")[0], self.root / "archive" / "A-1.md")
+        (self.root / "A-1.md").write_text(card_text("A-1"), encoding="utf-8")
+        with self.assertRaises(CardError):
+            store.find("A-1")
+        with self.assertRaises(CardError):
+            store.cards(include_archive=True)
+        with self.assertRaises(CardError):
+            store.create("A-1", card_text("A-1"))
+
+    def test_listing_ignores_lock_and_tmp_files(self) -> None:
+        store = self.make()
+        (self.root / "A-1.md.tmp").write_text("junk", encoding="utf-8")
+        (self.root / "notes.txt").write_text("junk", encoding="utf-8")
+        (self.root / "dir.md").mkdir()
+        self.assertTrue((self.root / ".lock").exists())
+        self.assertEqual([card.id for _, card in store.cards()], ["A-1"])
+        store.create("Z-9", card_text("Z-9", "done"))
+        self.assertEqual([card.id for _, card in store.cards(include_archive=True)], ["A-1", "Z-9"])
+        self.assertEqual([card.id for _, card in store.cards()], ["A-1"])
+
+    def test_wrong_place_for_status_is_refused(self) -> None:
+        store = self.make()
+        (self.root / "archive").mkdir()
+        (self.root / "A-1.md").rename(self.root / "archive" / "A-1.md")
+        with self.assertRaises(CardError):
+            store.read("A-1")
+
+    # writes -----------------------------------------------------------------
+
+    def test_two_processes_append_both_notes(self) -> None:
+        self.make()
+        context = multiprocessing.get_context("fork")
+        workers = [context.Process(target=_append_worker, args=(str(self.root), 20, tag)) for tag in ("a", "b")]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(60)
+            self.assertEqual(worker.exitcode, 0)
+        body = CardStore(self.root).read("A-1")[1].body
+        for tag in ("a", "b"):
+            for number in range(20):
+                self.assertEqual(body.count(f" {tag}{number}\n"), 1)
+        self.assertEqual(body.count(cardstore.NOTE_PREFIX), 40)
+
+    def test_failed_replace_keeps_previous_content(self) -> None:
+        store = self.make()
+        before = (self.root / "A-1.md").read_text(encoding="utf-8")
+        with mock.patch.object(state.os, "replace", side_effect=OSError("boom")):
+            with self.assertRaises(OSError):
+                store.update("A-1", lambda t: cardstore.append_note(t, "n", "d"))
+        self.assertEqual((self.root / "A-1.md").read_text(encoding="utf-8"), before)
+        self.assertFalse((self.root / "A-1.md.tmp").exists())
+        with self.assertRaises(RuntimeError):
+            store.update("A-1", self._raise)
+        self.assertEqual((self.root / "A-1.md").read_text(encoding="utf-8"), before)
+        with self.assertRaises(CardError):
+            store.update("A-1", lambda t: t.replace("id: A-1", "id: B"))
+        with self.assertRaises(CardError):
+            store.update("A-1", lambda t: cardstore.set_field(t, "status", "done"))
+
+    @staticmethod
+    def _raise(_: str) -> str:
+        raise RuntimeError("change failed")
+
+    def test_lock_symlink_refused_target_untouched(self) -> None:
+        self.root.mkdir()
+        target = self.base / "victim"
+        target.write_text("precious", encoding="utf-8")
+        (self.root / ".lock").symlink_to(target)
+        with self.assertRaises(CardError):
+            CardStore(self.root).create("A-1", card_text())
+        self.assertEqual(target.read_text(encoding="utf-8"), "precious")
+        (self.root / ".lock").unlink()
+        (self.root / ".lock").mkdir()
+        with self.assertRaises(CardError):
+            CardStore(self.root).create("A-1", card_text())
+
+    def test_symlinked_archive_dir_refused_on_close(self) -> None:
+        store = self.make()
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        (self.root / "archive").symlink_to(elsewhere)
+        with self.assertRaises(CardError):
+            store.archive("A-1", lambda t: cardstore.set_field(t, "status", "done"))
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertTrue((self.root / "A-1.md").exists())
+
+    def test_symlinked_root_refused(self) -> None:
+        real = self.base / "real"
+        real.mkdir()
+        self.root.symlink_to(real)
+        with self.assertRaises(CardError):
+            CardStore(self.root).create("A-1", card_text())
+        with self.assertRaises(CardError):
+            CardStore(self.root).cards()
+
+    def test_tmp_symlink_target_untouched(self) -> None:
+        store = self.make()
+        target = self.base / "victim"
+        target.write_text("precious", encoding="utf-8")
+        (self.root / "A-1.md.tmp").symlink_to(target)
+        store.update("A-1", lambda t: cardstore.append_note(t, "n", "d"))
+        self.assertEqual(target.read_text(encoding="utf-8"), "precious")
+        self.assertIn("  - d n\n", (self.root / "A-1.md").read_text(encoding="utf-8"))
+        self.assertFalse((self.root / "A-1.md.tmp").exists())
+
+    def test_write_refuses_symlinked_target_and_missing_lock(self) -> None:
+        store = self.make()
+        with self.assertRaises(CardError):
+            store.write(self.root / "A-1.md", "x")
+        target = self.base / "victim"
+        target.write_text("precious", encoding="utf-8")
+        (self.root / "B-1.md").symlink_to(target)
+        with self.assertRaises(CardError):
+            store.create("B-1", card_text("B-1"))
+        self.assertEqual(target.read_text(encoding="utf-8"), "precious")
+
+    def test_reads_on_missing_root_create_nothing(self) -> None:
+        store = CardStore(self.root)
+        self.assertIsNone(store.find("A-1"))
+        self.assertEqual(store.cards(include_archive=True), [])
+        with self.assertRaises(CardError):
+            store.read("A-1")
+        self.assertFalse(self.root.exists())
+        with self.assertRaises(CardError):
+            store.create("A-1", "not a card")
+        self.assertFalse(self.root.exists())
+        self.assertEqual(os.listdir(self.base), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
