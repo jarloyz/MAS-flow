@@ -30,7 +30,9 @@ The `med` default for a missing `sev:` applies only to Phase 6 routing.
 Phase 6 routing (documenter): `info` goes to `history.md` or `lessons.md` only and no card is touched.
 A residual risk accepted by the Human goes to history only when the Execution Log has a matching `human` line, otherwise it routes by its `sev:`.
 `low` or optional goes to a `deuda:` line in the capability's debt list in `product_map.md` (for a `NEW-` capability, under the entry mapped in that Phase 6).
-`high` or `med` becomes a new `·` segment on the open card of the same capability or files, else on the next card of the `plan.md` queue, else one card via `masflow.py board followup <STORY>` (documenter reports, orchestrator runs), at most one per story.
+`high` or `med` inside the story's scope (same capability or files) is fixed in the story, never a card or `deuda:`: one architect revision at plan review, a fix slice at a slice gate or story close (one still open at Phase 6 routes as outside it).
+An applied `quick_fix` stays open until the gate that reported it confirms it in its re-audit or `story_audit`.
+Outside the story's scope, `high` or `med` becomes a new `·` segment on the open card of its capability or files, else on the next card of the `plan.md` queue, else one card via `masflow.py board followup <STORY>` (documenter reports, orchestrator runs), at most one per story.
 A security remnant routes at least as `med` (a card, or handoff §5 plus the close message), never `deuda:` or history only.
 A security `needs_human` escalation is never a remnant.
 Human acceptance beats the security floor only when the `human` Execution Log line names that exact risk, otherwise the security floor wins.
@@ -102,15 +104,16 @@ Running a command is cheap; an agent reading, re-running and comparing its outpu
 | Tier | Who | When | What runs |
 |---|---|---|---|
 | 1. Slice self-check | executor / fixer | every slice | the slice's new or changed test files + `masflow.py related-tests --only <file>` for each touched file. Nothing wider unless the slice spec names that exact run. |
-| 2. Slice checks | `masflow.py checks` (no model) | every slice, after `commit-slice` | the project's deterministic checks (formatter, static analysis, linters) on the slice files. |
+| 2. Slice checks | `masflow.py checks` (no model) | every slice, after `commit-slice` | the project's deterministic checks (formatter, static analysis, linters) on the slice files, plus its full suite when the project opts in (`tests.full_per_slice`). |
 | 2b. Slice audit | guard `code_audit` | only high-risk slices (see the guard policy) | reading the slice files. **No tests.** |
 | 3. Story close | security `story_audit` + guard `story_audit` + tester `"scope": "story"`, in parallel | once, before `merge-story` | security and guard read the whole story diff (no tests); the tester runs the capability group + the tests related to every file the story changed (`masflow.py related-tests --project <p> --base <main> --group <CAP-ID>`) and the project's acceptance commands, per repo touched. **No full suite.** |
 | 4. Verify | `masflow.py verify` (no model) | once a day (end of day) and before any production deploy | the full suite of every project on `{{MAIN_BRANCH}}`, compared by test name with `baseline.json`. The tester only analyses a red or unreadable run. |
 
 - Guard policy: {{GUARD_POLICY}}
+- **Security slice:** a `Risk: high` slice whose title starts with `[security]`. The tag is required on every slice that touches shell or process execution, state or file writes, agent prompts or guardrail files, dependencies, CI, outbound HTTP, LLM tools, authentication or authorization, tenant scoping, secrets or external-input parsing, or that carries a threat-model control.
 - A re-audit after a fix covers the fix diff plus the gate's own open findings, never the whole story again.
 - A production deploy needs a green `verify` run on the exact `{{MAIN_BRANCH}}` commits being deployed (no merge after it).
-- Full suites run only in tier 4 or when the Human explicitly asks for one.
+- Full suites run only in tier 4, in tier 2 for a project that opts in (`tests.full_per_slice`), or when the Human explicitly asks for one.
 - **Real-data / matrix gates (orchestrator):** only the rows the change can affect; reuse earlier run files; merge gates that measure the same thing.
 
 ### Universal rules

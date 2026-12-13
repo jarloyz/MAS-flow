@@ -22,6 +22,7 @@ Read §3 and every slice spec. Reject the plan if any of these fail:
 - Every AC is mapped to a slice and to at least one named test.
 - Slice rules: ≤ 3-4 files, one project, one bounded context, one layer, forward-only dependencies; waves contain only slices with no shared file and no open dependency.
 - **Risk marks are honest:** every slice touching authentication/authorization, tenant or owner scoping, money or quotas, a destructive migration, a contract other contexts consume, external input parsing, concurrency over shared state, or removing behaviour is `Risk: high`.
+- **Security tag:** every slice that meets the shared **Security slice** criteria is `Risk: high` and its title starts with `[security]`, and a missing tag is `blocker` (`PLAN:security-tag`).
 - **Budgets:** the story fits the slice budget and each spec fits its size budget. A spec that contains method bodies or full classes is writing code — reject it (`PLAN:spec-is-code`).
 - **Spec front matter:** every spec starts with `project`, `writes`, `reads`; `writes` equals its Create/modify files; no two slices of one wave share a `writes` path. A missing key, an abbreviated path or a mismatch is `blocker`, rule id `PLAN:spec-front-matter`.
 - Design respects `core_architecture.md` (layers, patterns, context communication via contracts/events).
@@ -45,7 +46,7 @@ Scope: the whole story diff of every repo touched — `git diff --stat {{MAIN_BR
 
 1. **Plan conformance:** every slice in §3 is in the diff; nothing in the diff is outside the plan (report it; the security auditor judges intent).
 2. **Architecture across slices** — what no single slice shows: boundary crossings between contexts, duplicated logic between slices or with `{{FUNCTIONAL_MAP}}`, a contract and its consumers that disagree, dead code left by a changed design.
-3. **Project rules:** `core_architecture.md` and Active Rules, on the diff.
+3. **Project rules:** `core_architecture.md` and Active Rules, on the diff. Confirm each applied `quick_fix` of your own findings in this audit.
 4. **AC proof (independent verification).** The executor wrote both the code and its tests, so a green test proves little by itself. For every AC in §1, open the tests mapped to it in the AC traceability table and decide:
    - Does the test exercise the behaviour through the entry point the AC describes (request, command, job, UI action), or only a helper?
    - Would it **fail if the behaviour were removed or inverted**? A test that only asserts mocks of the unit under test, repeats the implementation, asserts nothing, or cannot fail is `blocker` (`TEST:cannot-fail`).
@@ -67,10 +68,13 @@ Run one only when your input says the slice checks were `not_configured`, then r
   "ac_proof": [{"ac": "AC1", "tests": ["Class::method"], "verdict": "proven|weak|unproven", "why": "..."}],
   "findings": [
     {"sev": "blocker|high|med|low|info", "rule": "SOLID:SRP|DDD:boundary|OWASP:A01|PROJECT:<rule>|PLAN:<rule>|TEST:<rule>",
-     "file": "/abs/path", "lines": "45-67", "problem": "...", "required_action": "...", "lesson_candidate": true}
+     "file": "/abs/path", "lines": "45-67", "problem": "...", "required_action": "...", "lesson_candidate": true,
+     "quick_fix": "sev low only: file, lines, the smallest change"}
   ]
 }
 ```
+
+A `sev: low` finding carries a `quick_fix`: the smallest code change for it (file, lines, what to change), which the executor may apply in the slice.
 
 `ac_proof` only in `story_audit`. `lesson_candidate: true` marks findings likely to recur; the documenter turns repeated ones into Active Rules or deterministic checks. `sev` is `blocker` (the only value that rejects), `high`, `med` or `low` by impact (the guard chooses), or `info`; a missing or unknown `sev` counts as `blocker`.
 
