@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import io
 import json
 import os
 import shutil
@@ -119,6 +120,19 @@ class BoardWiringTest(unittest.TestCase):
             with mock.patch("sys.stdout"), self.assertRaises(SystemExit):
                 masflow.cmd_board(ws, args)
         self.assertIs(seen["args"].confirm, masflow.human_confirms)
+
+    def test_board_without_board_command_emits_non_ascii(self):
+        def run(state_dir, args):
+            return {"agent": "masflow", "status": "success", "summary": "café", "data": {}, "handoff_log": "l"}
+
+        ws = masflow.Workspace(self.root, self.config)
+        out = io.StringIO()
+        with mock.patch.object(masflow, "_load_boardcli", return_value=SimpleNamespace(run=run)):
+            with mock.patch("sys.stdout", out), self.assertRaises(SystemExit):
+                masflow.cmd_board(ws, SimpleNamespace())
+        printed = out.getvalue()
+        self.assertIn("café", printed)
+        self.assertEqual(json.loads(printed)["summary"], "café")
 
     def test_human_confirms_false_without_terminal(self):
         with mock.patch.object(masflow, "terminal_attached", return_value=False), \
