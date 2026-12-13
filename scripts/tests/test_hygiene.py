@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -433,6 +434,15 @@ class GitDetectorTest(GitCase):
         self.assertEqual(["/r/a", "/r/b"], hygiene.spec_paths("`/r/a`/`/r/b`"))
         self.assertEqual(["/r/c"], hygiene.spec_paths("`word`/ then `/r/c`"))
         self.assertEqual([], hygiene.spec_paths("`word`/ trailing `"))
+
+    def test_code_span_shape_is_pinned(self) -> None:
+        self.assertEqual("`([^`\\n]*)`", hygiene._CODE_SPAN.pattern)
+        self.assertEqual(re.UNICODE, hygiene._CODE_SPAN.flags)
+        self.assertEqual(["/r/a", "/r/b"], hygiene.backticked_paths("`/r/a` and `/r/b`"))
+        self.assertEqual([], hygiene.backticked_paths("`word`/rest"))
+        # The stray backtick pairs with the opener of the next span: today this yields no path (IDEA-2).
+        self.assertEqual([], hygiene.backticked_paths("x ` un `/r/c` y"))
+        self.assertEqual([], hygiene.backticked_paths("`/r/a\nb`"))
 
 
 class LeftoverTest(GitCase):
