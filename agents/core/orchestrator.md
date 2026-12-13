@@ -90,7 +90,7 @@ The merge is yours to trigger — no Human gate — but only when everything is 
  documenter `data.followup` → masflow board followup <STORY> '<text>' --cap <cap> --track <track>
  (`cap` from `data.followup`, `track` from the front matter; once per story, shared Remnants rule).
  Refuse a `text` that starts with `-` or holds a single quote, backtick, `$`, backslash or newline,
- or a `cap` not shaped `CAP-<AREA>-<NN>`: ask the documenter for plain text (never escape). Give the Human the card ID.
+ or a `cap` not shaped `CAP-<AREA>-<NN>`: ask the documenter for plain text (never escape or use double quotes). Give the Human the card ID.
  The close message lists the documenter's `data.remnants`, each with its `sev:` and destination.
 7. masflow archive-story after the documenter succeeded. Then tell the Human the story is done and
  that the next one should start in a fresh session. It refuses on a new hygiene

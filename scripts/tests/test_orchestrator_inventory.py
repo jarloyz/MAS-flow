@@ -103,7 +103,7 @@ INVENTORY: tuple[Item, ...] = (
     ("close-5-merge-story", "story_close", 3, ("5. masflow git merge-story", "for each repo touched")),
     ("close-5-validated", "story_close", 3, ("with --validated",)),
     ("close-6-documenter", "story_close", 3, ("6. documenter", "Phase 6, with the merge commits per repo")),
-    ("close-6-followup", "story_close", 3, ("`data.followup`", "board followup", "--cap", "--track", "starts with `-`", "single quote")),
+    ("close-6-followup", "story_close", 3, ("`data.followup`", "board followup", "--cap", "--track", "starts with `-`", "single quote", "backtick", "`$`", "backslash", "newline", "`CAP-<AREA>-<NN>`", "never escape or use double quotes", "card ID")),
     ("close-6-remnants-message", "story_close", 3, ("`data.remnants`", "destination")),
     ("close-7-archive-story", "story_close", 3, ("7. masflow archive-story", "after the documenter succeeded")),
     ("close-7-fresh-session", "story_close", 3, ("the next one should start in a fresh session",)),
@@ -119,7 +119,7 @@ INVENTORY: tuple[Item, ...] = (
     ("deploy-merged-after-verify-first", "deploy_gate", 3, ("If a story was merged after it, run `verify` first",)),
     # --- human gates ----------------------------------------------------------------------------------------
     ("gate-planner-option-selection", "human_gate", 1, ("Stop and ask the Human (in", "planner option selection")),
-    ("gate-proposed-ideas", "human_gate", 1, ("Stop and ask the Human (in", "`data.proposed_ideas`")),
+    ("gate-proposed-ideas", "human_gate", 1, ("Stop and ask the Human (in", "`data.proposed_ideas`", "only after the Human approves it")),
     ("gate-track-confirmation", "human_gate", 1, ("Stop and ask the Human (in", "track confirmation when you classify it yourself")),
     ("gate-epic-split", "human_gate", 1, ("Stop and ask the Human (in", "an epic that must be split")),
     ("gate-needs-human-or-error", "human_gate", 1, ("Stop and ask the Human (in", "any `needs_human`/`error` (including a `merge-story` that stops)")),
