@@ -71,7 +71,9 @@ def run_checks(project: dict, expand: Callable[[str], str], files: list[str], ru
     """Run projects[].slice_checks on the slice files. Each check is a command with `{files}`, or
     {"run": "...{files}", "ext": [".php"], "under": ["app/"]} to restrict which files it receives."""
     checks = project.get("slice_checks") or []
-    if not checks:
+    tests = project.get("tests") or {}
+    full_suite = tests.get("full_per_slice") is True
+    if not checks and not full_suite:
         return {"status": "warnings", "summary": f"no slice_checks configured for project {project.get('name')}",
                 "data": {"not_configured": True, "checks": [], "manual_checks": [expand(c) for c in project.get("checks", [])]}}
     results = []
@@ -85,10 +87,34 @@ def run_checks(project: dict, expand: Callable[[str], str], files: list[str], ru
         code, output = run(command, int(project.get("check_timeout", 600)))
         results.append({"command": command, "result": "pass" if code == 0 else "fail",
                         "output": "" if code == 0 else ANSI.sub("", output).strip()[-2500:]})
+    if full_suite:
+        # the full suite runs whatever the slice touched; no file name is ever substituted into this command
+        full_command = expand(tests.get("full") or "")
+        if not full_command.strip():
+            results.append({"command": "", "result": "fail", "output": "tests.full_per_slice is on but no tests.full command is configured",
+                            "full_suite": True})
+        else:
+            code, output = run(full_command, int(tests.get("full_timeout", 540)))
+            results.append({"command": full_command, "result": "pass" if code == 0 else "fail",
+                            "output": "" if code == 0 else ANSI.sub("", output).strip()[-2500:], "full_suite": True})
     failed = [r for r in results if r["result"] == "fail"]
     return {"status": "rejected" if failed else "success",
             "summary": f"{len(failed)} of {len(results)} slice checks failed" if failed else f"{len(results)} slice checks passed",
             "data": {"checks": results}}
+
+
+def config_problems(project: dict) -> list[str]:
+    """Validation of the per-slice full suite switch and its timeout (`masflow.py check`)."""
+    tests = project.get("tests") or {}
+    name = project.get("name")
+    problems = []
+    if "full_per_slice" in tests and type(tests["full_per_slice"]) is not bool:
+        problems.append(f"project {name}: tests.full_per_slice must be true or false")
+    if "full_timeout" in tests:
+        value = tests["full_timeout"]
+        if type(value) is not int or not 1 <= value <= 3600:
+            problems.append(f"project {name}: tests.full_timeout must be an integer from 1 to 3600")
+    return problems
 
 
 # --------------------------------------------------------------------------- verify
