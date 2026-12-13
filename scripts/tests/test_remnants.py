@@ -90,5 +90,47 @@ class SharedRuleTest(unittest.TestCase):
         self.assertIn("Remnants", row)
 
 
+def core_text(name: str) -> str:
+    return (masflow.CORE_DIR / name).read_text(encoding="utf-8")
+
+
+class RoleRoutingTest(unittest.TestCase):
+    def setUp(self):
+        self.planner = core_text("planner.md")
+        self.documenter = core_text("documenter.md")
+        self.phase6 = self.documenter[self.documenter.index("## PHASE 6"):self.documenter.index("## MODE `map`")]
+        self.result = self.documenter[self.documenter.index("## RESULT `data`"):]
+
+    def test_planner_proposes_ideas_without_cards(self):
+        self.assertIn('"proposed_ideas"', self.planner)
+        self.assertIn("Remnants rule", self.planner)
+        self.assertNotIn("[IDEA-<n>]", self.planner)
+
+    def test_documenter_routes_remnants_by_the_rule(self):
+        self.assertTrue(sentences_with(self.phase6, "Remnants rule"))
+        self.assertNotIn("as **Inbox** cards linked to their capability", self.documenter)
+
+    def test_follow_up_story_sets_no_followup(self):
+        self.assertTrue(sentences_with(self.phase6, "follow-up", "`data.followup`", "no"))
+
+    def test_documenter_writes_debt_to_the_capability(self):
+        step2 = next(line for line in self.phase6.splitlines() if "`{{PRODUCT_MAP}}`" in line)
+        self.assertIn("`deuda:`", step2)
+
+    def test_documenter_reports_followup_instead_of_writing_cards(self):
+        for needle in ('"followup"', '"cap"', '"remnants"'):
+            self.assertIn(needle, self.result)
+        self.assertTrue(sentences_with(self.phase6, "`data.followup`", "orchestrator"))
+
+    def test_documenter_never_changes_sev(self):
+        self.assertTrue(sentences_with(self.phase6, "Never change", "`sev:`"))
+
+    def test_security_remnants_not_below_med(self):
+        self.assertTrue(sentences_with(self.phase6, "security", "`med`", "never"))
+
+    def test_followup_text_is_plain(self):
+        self.assertTrue(sentences_with(self.phase6, "one plain line", "quotes", "backticks"))
+
+
 if __name__ == "__main__":
     unittest.main()

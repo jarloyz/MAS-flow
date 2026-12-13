@@ -107,7 +107,7 @@ Write **§1 User Story** of `{{HANDOFF}}` (replace the section content; do not t
 - Every AC must be observable and testable at an entry point (request, command, job, screen); the architect maps each one to tests and the guard checks those tests really prove it.
 - Keep §1 inside its size budget: ACs, constraints and exclusions only — no design, no file lists, no analysis.
 - For an epic, write only the first story; add each follow-up story as a card in **Ready** (`- [<ID>] <title> · cap: <CAP-ID> · track: ? · epic: <epic name> · after HU-XXX`).
-- Add every out-of-scope item worth doing later as a card in the **Inbox** of `{{BOARD}}` (`- [IDEA-<n>] <title> · cap: <CAP-ID> · track: ? · from HU-XXX`).
+- List every out-of-scope item worth doing later in `data.proposed_ideas` (`[{"title": "...", "cap": "<CAP-ID>", "why": "..."}]`); write no card, the Human decides and the Remnants rule routes the rest.
 - Add cards only: never rewrite, shorten or remove an existing card; a note on an existing card is a new `·` segment or sub-bullet.
 
-Return `status: "success"` with `data: {"story": "HU-XXX", "title": "...", "track": "...", "capability": "...", "acceptance_criteria": ["AC1", "AC2"], "next_agent": "researcher" | "executor (fast track)"}`.
+Return `status: "success"` with `data: {"story": "HU-XXX", "title": "...", "track": "...", "capability": "...", "acceptance_criteria": ["AC1", "AC2"], "proposed_ideas": [], "next_agent": "researcher" | "executor (fast track)"}`.
