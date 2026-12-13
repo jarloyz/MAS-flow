@@ -74,6 +74,23 @@ class BoardViewTest(CliCase):
         self.assertIn("CAP-B-02", self.board.read_text(encoding="utf-8"))
         self.assert_view_current()
 
+    def test_clean_view_regenerates_when_card_text_replaced(self):
+        self.activate()
+        self.envelope("add", "S", "--title", "Old title")
+        self.assert_view_current()
+        result = self.envelope("set", "S", "title=New title")
+        self.assertEqual(result["status"], "success")
+        text = self.board.read_text(encoding="utf-8")
+        self.assertIn("New title", text)
+        self.assertNotIn("Old title", text)
+        self.assert_view_current()
+
+    def test_hygiene_reports_board_view_import_failure(self):
+        self.activate()
+        with mock.patch.dict(sys.modules, {"boardview": None}):
+            found, causes = self.collect(self.board.read_text(encoding="utf-8"))
+        self.assertTrue(any(cause.startswith("board view:") for cause in causes), causes)
+
     def test_failed_view_write_keeps_previous_view(self):
         self.activate()
         self.envelope("add", "S", "--title", "Story")
