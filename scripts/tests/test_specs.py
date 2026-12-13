@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import hygiene  # noqa: E402
 import masflow  # noqa: E402
 import specs  # noqa: E402
 from tests.test_planlane import make_workspace  # noqa: E402
@@ -93,8 +94,6 @@ class ProblemsTest(SpecCase):
     def test_block_path_outside_every_root_is_reported(self):
         slash_command = self.text().replace("- **Tests:**", "  - `/masflow next`\n- **Tests:**")
         self.assertMentions(specs.problems(slash_command, self.projects), "'/masflow next'", "outside every")
-        joined = self.text().replace("- **Tests:**", "  - `a`/`b`\n- **Tests:**")
-        self.assertMentions(specs.problems(joined, self.projects), "'/'", "outside every")
         close = {"a": self.root / "a", "ab": self.root / "ab"}  # adjacency: /ab/x is not under /a
         text = f"---\nproject: a\nwrites: [x.py]\nreads: []\n---\n- **Create/modify:**\n  - `{self.root}/ab/x.py`\n"
         found = specs.problems(text, close)
@@ -135,6 +134,34 @@ class ProblemsTest(SpecCase):
                 self.assertMentions(specs.problems(text, self.projects), "outside every", repr(raw))
 
 
+    def add_line(self, line: str) -> str:
+        return self.text().replace("- **Tests:**", f"  - {line}\n- **Tests:**")
+
+    def test_slash_after_closing_backtick_is_not_a_path(self):
+        for line in ("`a.py`/`scripts`", "`a`/`b`"):
+            with self.subTest(line=line):
+                found = specs.problems(self.add_line(line), self.projects)
+                self.assertEqual(found, [])
+                self.assertNotIn("'/'", "\n".join(found))
+
+    def test_slash_after_backtick_at_line_end_or_before_text(self):
+        for line in ("`word`/", "`word`/ plain text", "`word`/ plain text and `other`"):
+            with self.subTest(line=line):
+                text = self.add_line(line)
+                self.assertEqual(specs.problems(text, self.projects), [])
+                self.assertEqual(hygiene.spec_paths(text), [f"{self.alpha}/a.py"])
+
+    def test_invalid_path_inside_paired_span_still_reported(self):
+        for raw in ("/masflow next", "/elsewhere/x.py", f"{self.alpha}/../etc/passwd"):
+            with self.subTest(raw=raw):
+                text = self.add_line(f"`a`/ and `{raw}`")
+                self.assertMentions(specs.problems(text, self.projects), "outside every configured project root", repr(raw))
+
+    def test_stray_backtick_before_block_path_fails_closed(self):
+        text = f"---\nproject: alpha\nwrites: [a.py]\nreads: []\n---\n- **Create/modify:**\n  - ` `{self.alpha}/a.py`\n"
+        self.assertMentions(specs.problems(text, self.projects), "alpha:a.py", "is not in the Create/modify block")
+
+
 class CheckTest(SpecCase):
     def setUp(self):
         super().setUp()
@@ -171,6 +198,18 @@ class CheckTest(SpecCase):
         self.assertMentions(found, "slices/slice-1.md", "reads")
         (self.live / "slice-1.md").write_text(self.text(), encoding="utf-8")
         self.assertEqual(specs.check_problems(self.ws.state_dir, self.ws.config, self.ws.root), [])
+
+    def test_check_accepts_slash_after_closing_backtick(self):
+        text = self.text().replace("- **Tests:**", "  - `a.py`/`scripts`\n- **Tests:**")
+        (self.live / "slice-1.md").write_text(text, encoding="utf-8")
+        self.assertEqual(specs.check_problems(self.ws.state_dir, self.ws.config, self.ws.root), [])
+
+    def test_check_still_fails_on_block_path_outside_roots(self):
+        text = self.text().replace("- **Tests:**", "  - `a`/ then `/masflow next`\n- **Tests:**")
+        (self.live / "slice-1.md").write_text(text, encoding="utf-8")
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("'/masflow next'", output)
 
 
 if __name__ == "__main__":

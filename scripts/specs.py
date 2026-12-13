@@ -92,15 +92,7 @@ def _entry_problems(project: str | None, key: str, entries: list[str], projects:
 
 def _unsafe_block_paths(text: str) -> list[str]:
     """Backticked absolute paths of the Create/modify block that `hygiene.spec_paths` drops (`..` segment, control char)."""
-    scope = text
-    start = text.find(hygiene._SPEC_MARKER)
-    if start >= 0:
-        scope = text[start + len(hygiene._SPEC_MARKER):]
-        following = hygiene._NEXT_TOP_BULLET.search(scope)
-        if following:
-            scope = scope[:following.start()]
-    return [raw for raw in hygiene._BACKTICKED_PATH.findall(scope)
-            if ".." in raw.split("/") or any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw)]
+    return [raw for raw in hygiene.backticked_paths(hygiene.spec_scope(text)) if hygiene.unsafe_spec_path(raw)]
 
 
 def _block_keys(text: str, projects: dict[str, Path]) -> tuple[set[str], list[str]]:
