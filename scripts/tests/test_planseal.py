@@ -199,6 +199,21 @@ class SealRecordTest(SealCase):
         self.assertEqual(first["plan_files"], second["plan_files"])
         self.assertEqual(2, len([e for e in self.events() if e.get("mode") == "plan_seal"]))
 
+    def test_seal_ignores_slash_after_closing_backtick(self) -> None:
+        first = self.assertSealed()
+        spec = self.handoff.parent / "slices" / "slice-1.md"
+        text = spec.read_text(encoding="utf-8")
+        self.assertIn("- **Tests:**", text)
+        spec.write_text(text.replace("- **Tests:**", "  - `first` / `second`, or `left`/`right`\n- **Tests:**", 1),
+                        encoding="utf-8")
+        self.review()
+        code, envelope = self.run_cmd()
+        self.assertEqual((0, "success"), (code, envelope["status"]), envelope["data"])
+        self.assertFalse(any("'/'" in problem for problem in envelope["data"].get("problems", [])))
+        second = json.loads(self.fingerprint_file().read_text(encoding="utf-8"))
+        self.assertEqual(first["slices"], second["slices"])
+        self.assertEqual(first["files"], second["files"])
+
     def test_seal_uses_one_snapshot_of_the_plan_files(self) -> None:
         spec = self.handoff.parent / "slices" / "slice-1.md"
         original = spec.read_bytes()

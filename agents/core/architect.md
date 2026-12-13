@@ -68,7 +68,7 @@ You run on the most expensive model and your output is read by every agent after
 
 ### 2. One file per slice: `{{SLICES_DIR}}/slice-<#>.md`
 
-Every spec starts with a front matter block with the keys `project`, `writes`, `reads`. Rule: `writes` and `reads` are inline lists of full repo-relative paths (`other-project:path` for another project), and `writes` equals the files of `**Create/modify:**`; block lists, absolute or abbreviated paths are refused by `masflow.py check` and the seal. In that block no other backticked token starts with a slash and no slash directly follows a closing backtick (write «a or b», never two backticked words joined by a slash).
+Every spec starts with a front matter block with the keys `project`, `writes`, `reads`. Rule: `writes` and `reads` are inline lists of full repo-relative paths (`other-project:path` for another project), and `writes` equals the files of `**Create/modify:**`; block lists, absolute or abbreviated paths are refused by `masflow.py check` and the seal. In that block no other backticked token starts with a slash.
 
 ```markdown
 ---

@@ -357,8 +357,9 @@ class ProtocolConsistencyTest(unittest.TestCase):
         text = (masflow.CORE_DIR / "architect.md").read_text(encoding="utf-8")
         self.assertIn("---\nproject: <project>\nwrites: [", text)
         for needle in ("`project`, `writes`, `reads`", "inline lists", "full repo-relative", "other-project:path",
-                       "equals the files of `**Create/modify:**`", "no slash directly follows a closing backtick"):
+                       "equals the files of `**Create/modify:**`", "no other backticked token starts with a slash"):
             self.assertIn(needle, text)
+        self.assertNotIn("no slash directly follows a closing backtick", text)
 
     def test_guard_plan_review_rejects_spec_without_front_matter(self):
         text = (masflow.CORE_DIR / "guard.md").read_text(encoding="utf-8")

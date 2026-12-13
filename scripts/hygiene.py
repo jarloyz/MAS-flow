@@ -36,7 +36,7 @@ _SEPARATOR = " · "
 SPEC_GLOBS = ("archive/*/slices/slice-*.md", "parked/*/slice-*.md", "parked/*/slices/slice-*.md")
 _PARKED_PREFIX = "handoff.parked-"
 _SPEC_MARKER = "**Create/modify:**"
-_BACKTICKED_PATH = re.compile(r"`(/[^`\n]*)`")
+_CODE_SPAN = re.compile(r"`([^`\n]*)`")
 _NEXT_TOP_BULLET = re.compile(r"^- \*\*", re.MULTILINE)
 _GIT_TIMEOUT = 60
 BASELINE_NAME = "hygiene_baseline.json"
@@ -358,21 +358,29 @@ def unmerged_branches(
     ]
 
 
+def spec_scope(spec_text: str) -> str:
+    """The Create/modify block of a slice spec (up to the next top bullet), or the whole text without the marker."""
+    start = spec_text.find(_SPEC_MARKER)
+    if start < 0:
+        return spec_text
+    scope = spec_text[start + len(_SPEC_MARKER):]
+    following = _NEXT_TOP_BULLET.search(scope)
+    return scope[:following.start()] if following else scope
+
+
+def backticked_paths(text: str) -> list[str]:
+    """Raw contents of the paired single-backtick spans of `text` that start with a slash, in order."""
+    return [raw for raw in _CODE_SPAN.findall(text) if raw.startswith("/")]
+
+
+def unsafe_spec_path(raw: str) -> bool:
+    """True for a raw spec path with a `..` segment or a control character."""
+    return ".." in raw.split("/") or any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw)
+
+
 def spec_paths(spec_text: str) -> list[str]:
     """Normalised absolute paths in backticks; spec text is untrusted, so paths are only compared as strings."""
-    start = spec_text.find(_SPEC_MARKER)
-    scope = spec_text
-    if start >= 0:
-        scope = spec_text[start + len(_SPEC_MARKER):]
-        following = _NEXT_TOP_BULLET.search(scope)
-        if following:
-            scope = scope[:following.start()]
-    paths: list[str] = []
-    for raw in _BACKTICKED_PATH.findall(scope):
-        if ".." in raw.split("/") or any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
-            continue
-        paths.append(os.path.normpath(raw))
-    return paths
+    return [os.path.normpath(raw) for raw in backticked_paths(spec_scope(spec_text)) if not unsafe_spec_path(raw)]
 
 
 def _read_spec(path: Path) -> str:

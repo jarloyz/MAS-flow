@@ -425,6 +425,15 @@ class GitDetectorTest(GitCase):
         without_block = "old spec: `/r/a.py` and `/r/c.py`, relative `x/y.py`"
         self.assertEqual(["/r/a.py", "/r/c.py"], hygiene.spec_paths(without_block))
 
+    def test_spec_paths_pairs_inline_code_spans(self) -> None:
+        block = "- **Create/modify:**\n"
+        self.assertEqual(["/r/a", "/r/b"], hygiene.spec_paths(block + "  - `/r/a`/`/r/b`\n"))
+        self.assertEqual(["/r/c"], hygiene.spec_paths(block + "  - `word`/ then `/r/c`\n"))
+        self.assertEqual([], hygiene.spec_paths(block + "  - `word`/ trailing `\n"))
+        self.assertEqual(["/r/a", "/r/b"], hygiene.spec_paths("`/r/a`/`/r/b`"))
+        self.assertEqual(["/r/c"], hygiene.spec_paths("`word`/ then `/r/c`"))
+        self.assertEqual([], hygiene.spec_paths("`word`/ trailing `"))
+
 
 class LeftoverTest(GitCase):
     def leftovers(self, story: str, text: str) -> list[hygiene.Finding]:
@@ -448,6 +457,14 @@ class LeftoverTest(GitCase):
         )
         other = self.leftovers("S2", board(Inbox="- [C1] t · track: fast"))
         self.assertEqual([("leftover_slice_file", "app:new.txt")], self.ids(other))
+
+    def test_leftover_scan_pairs_inline_code_spans(self) -> None:
+        (self.repo / "new.txt").write_text("n\n", encoding="utf-8")
+        target = self.state / "slices" / "slice-1.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"- **Create/modify:**\n  - `word`/ then `{self.repo / 'new.txt'}`\n", encoding="utf-8")
+        found = self.leftovers("S1", board(Inbox="- [C9] t · track: fast"))
+        self.assertEqual([("leftover_slice_file", "app:new.txt")], self.ids(found))
 
     def test_leftover_card_needs_tag_and_missing_cap_or_track(self) -> None:
         text = board(
