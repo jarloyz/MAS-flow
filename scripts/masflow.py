@@ -1618,7 +1618,7 @@ def cmd_board(ws: Workspace, args: argparse.Namespace) -> None:
     if isinstance(result, str):
         sys.stdout.write(result)
         return
-    emit(result, ascii_only=args.board_command == "candidates")
+    emit(result, ascii_only=getattr(args, "board_command", None) == "candidates")
 
 
 def cmd_intake(ws: Workspace, args: argparse.Namespace) -> None:
