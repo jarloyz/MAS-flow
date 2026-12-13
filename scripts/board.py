@@ -1,5 +1,5 @@
 """
-MAS-Flow board commands over a `cardstore.CardStore`: add, note, set, move, close, query.
+MAS-Flow board commands over a `cardstore.CardStore`: add, note, set, move, close, followup, query.
 
 Each command returns a result envelope. Input is validated first, the card is resolved with the lock-free
 `store.find`, and only a command that will write calls `create`, `update` or `archive` (one locked
@@ -9,6 +9,7 @@ a store in an unsafe state (`CardError`) is `needs_human`.
 from __future__ import annotations
 
 import logging
+import unicodedata
 from datetime import date
 
 import cardstore
@@ -17,6 +18,7 @@ from cardstore import CardError, CardStore
 LOG = logging.getLogger("masflow.board")
 
 FIELD_SEPARATOR = " · "
+FOLLOWUP_FIELDS = ("cap", "track")
 QUERY_STATUSES = cardstore.STATUSES + ("open", "all")
 
 
@@ -45,6 +47,34 @@ def _value(value: object, what: str) -> str:
     if FIELD_SEPARATOR in text:
         raise Refusal(f"{what} must not contain {FIELD_SEPARATOR!r}")
     return text
+
+
+def _plain(value: object, what: str) -> str:
+    """Free text written into notes: like `_text`, and no invisible format character (bidi, zero width)."""
+    text = _text(value, what)
+    for char in text:
+        if unicodedata.category(char) == "Cf":
+            raise Refusal(f"{what} has a format character U+{ord(char):04X}")
+    return text
+
+
+def _closes_ids(store: CardStore, value: str, owner: str) -> list[str]:
+    """Validate a `closes` value: every ID is a distinct card (live or archived) other than `owner`."""
+    ids: list[str] = []
+    for token in (value or "").split(","):
+        card_id = token.strip()
+        if not card_id:
+            raise Refusal("closes has an empty id")
+        if card_id.startswith("-") or not cardstore.valid_new_id(card_id):
+            raise Refusal(f"closes id {card_id!r} is not a card id")
+        if card_id == owner:
+            raise Refusal(f"closes id {card_id!r} is the card itself")
+        if card_id in ids:
+            raise Refusal(f"closes id {card_id!r} is repeated")
+        if store.find(card_id) is None:
+            raise Refusal(f"closes id {card_id!r} is not a card")
+        ids.append(card_id)
+    return ids
 
 
 def _existing_id(card_id: object) -> str:
@@ -95,6 +125,8 @@ def add(store: CardStore, card_id: str, title: str, fields: dict[str, str], stat
             if key not in cardstore.FIELDS:
                 raise Refusal(f"unknown field {key!r}: use one of {list(cardstore.FIELDS)}")
             clean_fields[key] = _value(value, f"field {key}")
+        if "closes" in clean_fields:
+            clean_fields["closes"] = ", ".join(_closes_ids(store, clean_fields["closes"], new_id))
         when = _day(day)
         if store.find(new_id) is not None:
             raise Refusal(f"card {new_id!r} already exists")
@@ -103,7 +135,8 @@ def add(store: CardStore, card_id: str, title: str, fields: dict[str, str], stat
         store.create(new_id, text)
         LOG.info("board add: created card %s with status %s", new_id, status)
         return envelope("success", f"added card {new_id} ({status})",
-                        {"id": new_id, "path": str(store.live_path(new_id))})
+                        {"id": new_id, "path": str(store.live_path(new_id)),
+                         "written": [str(store.live_path(new_id))]})
     return _run("add", work)
 
 
@@ -115,11 +148,12 @@ def note(store: CardStore, card_id: str, text: str, day: str | None = None) -> d
         _open_card(store, target, "add a note")
         store.update(target, lambda current: cardstore.append_note(current, line, when))
         LOG.info("board note: card %s", target)
-        return envelope("success", f"noted card {target}", {"id": target})
+        return envelope("success", f"noted card {target}",
+                        {"id": target, "written": [str(store.live_path(target))]})
     return _run("note", work)
 
 
-def set_field(store: CardStore, card_id: str, assignment: str) -> dict:
+def set_field(store: CardStore, card_id: str, assignment: str, day: str | None = None) -> dict:
     def work() -> dict:
         target = _existing_id(card_id)
         key, equals, raw = (assignment or "").partition("=")
@@ -128,11 +162,34 @@ def set_field(store: CardStore, card_id: str, assignment: str) -> dict:
         if key not in cardstore.SETTABLE:
             raise Refusal(f"field {key!r} cannot be set: use one of {list(cardstore.SETTABLE)}"
                           " (status changes go through move or close)")
-        value = _text(raw, f"value of {key}") if key == "title" else _value(raw, f"value of {key}")
+        clearing = key == "closes" and raw == ""
+        value = ""
+        if not clearing:
+            value = _text(raw, f"value of {key}") if key == "title" else _value(raw, f"value of {key}")
+        if key == "closes" and not clearing:
+            value = ", ".join(_closes_ids(store, value, target))
+        when = _day(day) if key == "closes" else None
         _open_card(store, target, "set a field")
-        store.update(target, lambda current: cardstore.set_field(current, key, value))
+
+        def change(current: str) -> str:
+            if key != "closes":
+                return cardstore.set_field(current, key, value)
+            old = cardstore.parse_card(current).fields.get("closes")
+            if clearing:
+                if old is None:
+                    raise Refusal(f"card {target!r} has no closes to clear")
+                line = f"closes cleared: {old}"
+            elif old is None:
+                line = f"closes: {value}"
+            else:
+                line = f"closes: {old} -> {value}"
+            return cardstore.append_note(
+                cardstore.set_field(current, "closes", None if clearing else value), line, when)
+        store.update(target, change)
         LOG.info("board set: card %s field %s", target, key)
-        return envelope("success", f"set {key} of card {target}", {"id": target, "field": key})
+        return envelope("success", f"set {key} of card {target}",
+                        {"id": target, "field": key, "value": value,
+                         "written": [str(store.live_path(target))]})
     return _run("set", work)
 
 
@@ -159,23 +216,93 @@ def move(store: CardStore, card_id: str, status: str, day: str | None = None) ->
         old = seen[0]
         LOG.info("board move: card %s %s -> %s", target, old, status)
         return envelope("success", f"moved card {target} from {old} to {status}",
-                        {"id": target, "from": old, "to": status})
+                        {"id": target, "from": old, "to": status,
+                         "written": [str(store.live_path(target))]})
     return _run("move", work)
 
 
-def close(store: CardStore, card_id: str, day: str | None = None) -> dict:
+def close(store: CardStore, card_id: str, day: str | None = None, evidence: str | None = None) -> dict:
     def work() -> dict:
         target = _existing_id(card_id)
         when = _day(day)
-        _open_card(store, target, "close")
+        proof = _plain(evidence, "evidence") if evidence is not None else None
+        card, _ = _open_card(store, target, "close")
+        stored = card.fields.get("closes")
+        ids = _closes_ids(store, stored, target) if stored is not None else []
+        to_close: list[str] = []
+        already_closed: list[str] = []
+        for other in ids:
+            path = store.find(other)
+            if path is None:
+                raise Refusal(f"closes id {other!r} is not a card")
+            (already_closed if path.parent == store.archive_dir else to_close).append(other)
+        if ids and proof is None:
+            raise Refusal(f"card {target!r} closes {ids}: close needs --evidence")
 
-        def change(current: str) -> str:
-            return cardstore.append_note(cardstore.set_field(current, "status", "done"), "closed", when)
-        store.archive(target, change)
-        LOG.info("board close: card %s archived", target)
-        return envelope("success", f"closed card {target}",
-                        {"id": target, "path": str(store.archive_path(target))})
+        def change_self(current: str) -> str:
+            if cardstore.parse_card(current).fields.get("closes") != stored:
+                raise Refusal(f"closes of card {target!r} changed meanwhile: nothing was closed")
+            line = "closed" if proof is None else f"closed: {proof}"
+            return cardstore.append_note(cardstore.set_field(current, "status", "done"), line, when)
+
+        def change_other(current: str) -> str:
+            return cardstore.append_note(cardstore.set_field(current, "status", "done"),
+                                         f"closed by {target}: {proof}", when)
+        changes = [(target, change_self)] + [(other, change_other) for other in to_close]
+        store.archive_many(changes)
+        closed = [target] + to_close
+        LOG.info("board close: archived %s (already closed: %s)", closed, already_closed)
+        return envelope("success", f"closed card {target}" + (f" and {len(to_close)} more" if to_close else ""),
+                        {"id": target, "path": str(store.archive_path(target)), "closed": closed,
+                         "already_closed": already_closed,
+                         "written": [str(store.archive_path(item)) for item in closed]})
     return _run("close", work)
+
+
+def followup(store: CardStore, story: str, text: str, fields: dict[str, str] | None = None,
+             day: str | None = None) -> dict:
+    def work() -> dict:
+        name = _text(story, "story")
+        card_id = f"{name}-FOLLOWUPS"
+        if name.startswith(("-", ".")) or not cardstore.valid_new_id(card_id):
+            raise Refusal(f"story {name!r} is not valid: use letters, digits and _ . + - (no leading '-' or '.')")
+        line = _plain(text, "follow-up")
+        given: dict[str, str] = {}
+        for key, value in (fields or {}).items():
+            if key not in FOLLOWUP_FIELDS:
+                raise Refusal(f"follow-up field {key!r} is not one of {list(FOLLOWUP_FIELDS)}")
+            given[key] = _value(value, f"field {key}")
+        when = _day(day)
+        path = store.find(card_id)
+        if path is not None and path.parent == store.archive_dir:
+            raise Refusal(f"card {card_id!r} is archived: cannot add a follow-up")
+
+        def append(current: str) -> str:
+            stored = cardstore.parse_card(current).fields
+            for key, value in given.items():
+                if stored.get(key) != value:
+                    raise Refusal(f"field {key} is {stored.get(key)!r} on card {card_id!r}, not {value!r}")
+            return cardstore.append_note(current, line, when)
+
+        created = False
+        if path is None:
+            new_text = cardstore.append_note(cardstore.append_note(
+                cardstore.format_card(card_id, f"Follow-ups of {name}", "inbox", given), "created", when),
+                line, when)
+            try:
+                store.create(card_id, new_text)
+                created = True
+            except CardError:
+                now = store.find(card_id)
+                if now is None or now.parent == store.archive_dir:
+                    raise
+                LOG.info("board followup: %s was created meanwhile, appending", card_id)
+        if not created:
+            store.update(card_id, append)
+        LOG.info("board followup: card %s %s", card_id, "created" if created else "updated")
+        return envelope("success", f"{'created' if created else 'noted'} card {card_id}",
+                        {"id": card_id, "created": created, "written": [str(store.live_path(card_id))]})
+    return _run("followup", work)
 
 
 def _project(card: cardstore.Card, names: list[str] | None, notes: bool) -> dict:
