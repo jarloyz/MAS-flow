@@ -30,6 +30,17 @@ To build the Orchestrator and the agents' cycles, you can use:
 
 Whatever you choose, reuse `scripts/masflow.py` for the steps that need no model (`git`, `checks`, `verify`, `log`, `archive-story`, `check`, `stats`): they print a result envelope as JSON and work the same from any orchestrator.
 
+## 🗂️ Board cards (`masflow.py board`)
+`masflow.py board` is the only writer of `.masflow/cards/`. `board.md` is still the source of truth until CARDS-2.
+- `board add ID --title T [--status S] [--cap V] [--track V] [--epic V] [--after V] [--owner V] [--next V] [--review V]`: create a card (refuses an existing id).
+- `board note ID TEXT`: append a dated note to an open card.
+- `board set ID FIELD=VALUE`: change one field (status changes go through `move` or `close`).
+- `board move ID STATUS`: move an open card to another open status.
+- `board close ID`: finish the card and archive it.
+- `board query [--status S] [--cap C] [--fields a,b] [--notes]`: list cards as a JSON envelope; takes no lock and creates nothing.
+- `board render [--dir D] [--out P]`: print the `board.md` view of the cards, or create it at `--out` (never replaces a file, never inside `.masflow/`).
+- `board migrate [--target D]`: check-only proof that `board.md` and `board_archive/` fit in cards; it writes only when `--target` points outside `.masflow/`.
+
 ## 📂 State Files (External Memory)
 The implementation must have read/write access to the disk (Workspace) to read/modify code and update:
 1. `handoff.md` and `slices/`: the state of the current story and one spec per slice.
