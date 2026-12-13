@@ -4,6 +4,7 @@
   "human_language": "English",
   "state_dir": ".masflow",
   "packs": [],
+  "phases": ["foundations", "cut", "polish"],
   "runtimes": [
     "claude-code"
   ],

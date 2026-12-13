@@ -776,6 +776,12 @@ def cmd_check(ws: Workspace) -> None:
         problems.append(f"handoff.md next_agent '{meta['next_agent']}' is not a known agent")
     problems += state.budget_problems(ws.state_dir, ws.config)
     problems += planlane.config_problems(ws.config)
+    if "phases" in ws.config:
+        try:
+            import cardfields
+            problems += [f"config.phases: {p}" for p in cardfields.phases_problems(ws.config["phases"])]
+        except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+            problems.append(f"config.phases: cannot be validated, cardfields import failed: {exc}")
     problems += planlane.problems(ws.state_dir, ws.config, HANDOFF_KEYS, ws.root)
 
     drift = map_drift(ws)
@@ -1581,11 +1587,24 @@ def cmd_board(ws: Workspace, args: argparse.Namespace) -> None:
               "data": {}, "handoff_log": "board: module import failed"})
         return
     args.confirm = human_confirms
+    args.phases = ws.config.get("phases")
     result = boardcli.run(ws.state_dir, args)
     if isinstance(result, str):
         sys.stdout.write(result)
         return
     emit(result)
+
+
+def cmd_intake(ws: Workspace, args: argparse.Namespace) -> None:
+    try:
+        import intake
+    except Exception as exc:  # noqa: BLE001 - any import-time failure is reported for `intake` only
+        emit({"agent": "masflow", "status": "error", "summary": f"intake module cannot be imported: {exc}",
+              "data": {}, "handoff_log": "intake: module import failed"})
+        return
+    projects = [(p["name"], ws.project_path(p)) for p in ws.config.get("projects", [])
+                if isinstance(p, dict) and isinstance(p.get("name"), str)]
+    emit(intake.run(ws.state_dir, projects))
 
 
 def main() -> None:
@@ -1686,6 +1705,8 @@ def main() -> None:
     panel_form.add_argument("--json", action="store_true", help="one JSON document")
     panel_form.add_argument("--compact", action="store_true", help="at most 25 lines / 2048 bytes, for a session start")
     panel_form.add_argument("--line", action="store_true", help="one line")
+    sub.add_parser("intake", help="read-only card report for the classifier: fields, graph, cycles, overlaps, stale footprints",
+                   allow_abbrev=False)
     try:
         _load_boardcli().register(sub)
     except Exception:  # noqa: BLE001 - `board` stays unregistered; every other command still runs
@@ -1701,7 +1722,8 @@ def main() -> None:
                  "verify": cmd_verify, "stats": cmd_stats, "hygiene": cmd_hygiene,
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
                  "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal,
-                 "plan-check": cmd_plan_check, "plan-promote": cmd_plan_promote, "board": cmd_board}
+                 "plan-check": cmd_plan_check, "plan-promote": cmd_plan_promote, "board": cmd_board,
+                 "intake": cmd_intake}
     try:
         if args.command in with_args:
             with_args[args.command](ws, args)
