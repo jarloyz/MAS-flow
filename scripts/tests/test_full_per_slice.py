@@ -99,8 +99,13 @@ class RunChecksFullSuiteTest(unittest.TestCase):
 
     def test_file_names_never_reach_full_command(self):
         run = Recorder()
-        runs.run_checks(project(full_per_slice=True), expand, ["$(touch pwned).py", "a b.py"], run)
-        self.assertEqual([c for c, _ in run.calls], [expand("FULL {project}")])
+        configured = project(full_per_slice=True)
+        configured["tests"]["full"] = "FULL {project} {files}"
+        runs.run_checks(configured, expand, ["$(touch pwned).py", "a b.py"], run)
+        self.assertEqual([c for c, _ in run.calls], [expand(configured["tests"]["full"])])
+        self.assertIn("{files}", run.calls[0][0])
+        for name in ("pwned", "a b.py"):
+            self.assertNotIn(name, run.calls[0][0])
 
 
 class ConfigCheckTest(unittest.TestCase):
