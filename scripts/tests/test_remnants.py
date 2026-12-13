@@ -103,7 +103,8 @@ class RoleRoutingTest(unittest.TestCase):
 
     def test_planner_proposes_ideas_without_cards(self):
         self.assertIn('"proposed_ideas"', self.planner)
-        self.assertIn("Remnants rule", self.planner)
+        self.assertTrue(sentences_with(self.planner, "`data.proposed_ideas`", "out-of-scope"))
+        self.assertTrue(sentences_with(self.planner, "write no card", "Human decides", "Remnants rule"))
         self.assertNotIn("[IDEA-<n>]", self.planner)
 
     def test_documenter_routes_remnants_by_the_rule(self):

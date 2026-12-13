@@ -43,6 +43,16 @@ class RemnantDocsTest(unittest.TestCase):
             for old in ("`critical`", "`warning`", "critical finding"):
                 self.assertNotIn(old, line)
 
+    def test_inherited_routing_excludes_blocker(self):
+        template = (masflow.TEMPLATES_DIR / "board.md").read_text(encoding="utf-8")
+        for text in (self._protocol(), template):
+            routing = [s for line in text.splitlines() for s in line.replace("Routing:", ";").split(";") if "are inherited" in s]
+            self.assertTrue(routing)
+            for sentence in routing:
+                self.assertNotIn("`blocker`", sentence)
+                self.assertIn("`high`", sentence)
+                self.assertIn("`med`", sentence)
+
 
 if __name__ == "__main__":
     unittest.main()
