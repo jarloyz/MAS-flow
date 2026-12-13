@@ -143,15 +143,20 @@ def move(store: CardStore, card_id: str, status: str, day: str | None = None) ->
             raise Refusal(f"status {status!r} is not one of {list(cardstore.OPEN_STATUSES)}"
                           " (use close to finish a card)")
         when = _day(day)
-        card, _ = _open_card(store, target, "move")
-        if card.status == status:
-            raise Refusal(f"card {target!r} is already {status}")
-        old = card.status
+        _open_card(store, target, "move")
+        seen: list[str] = []
 
         def change(current: str) -> str:
+            old_status = cardstore.parse_card(current).status
+            if old_status == "done":
+                raise Refusal(f"card {target!r} is archived: cannot move")
+            if old_status == status:
+                raise Refusal(f"card {target!r} is already {status}")
+            seen.append(old_status)
             return cardstore.append_note(cardstore.set_field(current, "status", status),
-                                         f"moved {old} -> {status}", when)
+                                         f"moved {old_status} -> {status}", when)
         store.update(target, change)
+        old = seen[0]
         LOG.info("board move: card %s %s -> %s", target, old, status)
         return envelope("success", f"moved card {target} from {old} to {status}",
                         {"id": target, "from": old, "to": status})

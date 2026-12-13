@@ -363,7 +363,13 @@ class CardStore:
             raise CardError("a change must not alter the card id")
         return new_card, new_text
 
+    def _require_card(self, card_id: str) -> None:
+        """Lock-free existence check: a missing root or card is refused before anything is created."""
+        if self.find(card_id) is None:
+            raise CardError(f"card {card_id!r} not found")
+
     def update(self, card_id: str, change: Callable[[str], str]) -> str:
+        self._require_card(card_id)
         with self.locked():
             path, card, text = self.read(card_id)
             new_card, new_text = self._changed(card, text, change)
@@ -373,6 +379,7 @@ class CardStore:
             return new_text
 
     def archive(self, card_id: str, change: Callable[[str], str]) -> str:
+        self._require_card(card_id)
         with self.locked():
             path, card, text = self.read(card_id)
             if path.parent == self.archive_dir:

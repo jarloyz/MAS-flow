@@ -211,6 +211,17 @@ class TargetTest(MigrateCase):
         self.assertEqual({"x.txt"}, {path.name for path in full.iterdir()})
         self.assertEqual("success", boardmigrate.migrate(self.state, lone, day=DAY)["status"])
 
+    def test_target_under_symlinked_parent_into_state_dir_refused(self) -> None:
+        self.put_board(WORKSPACE_BOARD)
+        link = Path(self._temp.name).resolve() / "link"
+        link.symlink_to(self.state, target_is_directory=True)
+        before = tree(self.workspace)
+        result = boardmigrate.migrate(self.state, link / "new", day=DAY)
+        self.assertEqual("rejected", result["status"], result)
+        self.assertEqual(before, tree(self.workspace))
+        self.assertFalse((self.state / "new").exists())
+        self.assertFalse((self.state / "cards").exists())
+
     def test_file_name_collision_rejected_nothing_written(self) -> None:
         other = "A-B-" + hashlib.sha256(b"A/B").hexdigest()[:8]
         self.put_board(f"# Board\n\n## Inbox\n\n- [A/B] first\n- [{other}] second\n")

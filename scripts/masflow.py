@@ -42,7 +42,6 @@ from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import boardcli  # noqa: E402
 import gitops  # noqa: E402
 import hygiene  # noqa: E402
 import plancheck  # noqa: E402
@@ -1567,7 +1566,19 @@ def cmd_plan_promote(ws: Workspace, args: argparse.Namespace) -> None:
     emit(result)
 
 
+def _load_boardcli():
+    """Import the board CLI on demand so a broken board module cannot break the other commands."""
+    import boardcli
+    return boardcli
+
+
 def cmd_board(ws: Workspace, args: argparse.Namespace) -> None:
+    try:
+        boardcli = _load_boardcli()
+    except Exception as exc:  # noqa: BLE001 - any import-time failure is reported for `board` only
+        emit({"agent": "masflow", "status": "error", "summary": f"board module cannot be imported: {exc}",
+              "data": {}, "handoff_log": "board: module import failed"})
+        return
     result = boardcli.run(ws.state_dir, args)
     if isinstance(result, str):
         sys.stdout.write(result)
@@ -1673,7 +1684,10 @@ def main() -> None:
     panel_form.add_argument("--json", action="store_true", help="one JSON document")
     panel_form.add_argument("--compact", action="store_true", help="at most 25 lines / 2048 bytes, for a session start")
     panel_form.add_argument("--line", action="store_true", help="one line")
-    boardcli.register(sub)
+    try:
+        _load_boardcli().register(sub)
+    except Exception:  # noqa: BLE001 - `board` stays unregistered; every other command still runs
+        pass
     args = parser.parse_args()
 
     if args.command == "init":

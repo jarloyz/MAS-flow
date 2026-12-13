@@ -284,6 +284,15 @@ class CardstoreTest(unittest.TestCase):
         self.assertFalse(self.root.exists())
         self.assertEqual(os.listdir(self.base), [])
 
+    def test_update_archive_on_missing_root_create_nothing(self) -> None:
+        store = CardStore(self.root)
+        with self.assertRaises(CardError):
+            store.update("A-1", lambda text: text)
+        with self.assertRaises(CardError):
+            store.archive("A-1", lambda text: text)
+        self.assertFalse(self.root.exists())
+        self.assertEqual(os.listdir(self.base), [])
+
 
 if __name__ == "__main__":
     unittest.main()

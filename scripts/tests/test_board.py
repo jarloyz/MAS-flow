@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -154,6 +155,50 @@ class MoveCloseTests(BoardTestCase):
         card = self.store.read("A-1")[1]
         self.assertEqual(card.status, "ready")
         self.assertIn(f"  - {DAY} moved inbox -> ready", card.body)
+
+    def _between_find_and_write(self, mutate) -> None:
+        real_update = cardstore.CardStore.update
+
+        fired: list[bool] = []
+
+        def update(store, card_id, change):
+            if not fired:
+                fired.append(True)
+                mutate()
+            return real_update(store, card_id, change)
+        patcher = mock.patch.object(cardstore.CardStore, "update", update)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_move_notes_status_seen_under_the_lock(self) -> None:
+        self.add()
+        self._between_find_and_write(lambda: board.move(self.store, "A-1", "blocked", day=DAY))
+        result = board.move(self.store, "A-1", "ready", day=DAY)
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["data"]["from"], "blocked")
+        card = self.store.read("A-1")[1]
+        self.assertEqual(card.status, "ready")
+        self.assertIn(f"  - {DAY} moved blocked -> ready", card.body)
+        self.assertNotIn("moved inbox -> ready", card.body)
+
+    def test_move_into_status_reached_meanwhile_is_rejected(self) -> None:
+        self.add()
+        self._between_find_and_write(lambda: board.move(self.store, "A-1", "ready", day=DAY))
+        result = board.move(self.store, "A-1", "ready", day=DAY)
+        self.assertEqual(result["status"], "rejected", result)
+        card = self.store.read("A-1")[1]
+        self.assertEqual(card.status, "ready")
+        self.assertEqual(card.body.count("moved"), 1)
+
+    def test_move_of_card_closed_meanwhile_is_rejected(self) -> None:
+        self.add()
+        self._between_find_and_write(lambda: board.close(self.store, "A-1", day=DAY))
+        result = board.move(self.store, "A-1", "ready", day=DAY)
+        self.assertEqual(result["status"], "rejected", result)
+        self.assertFalse(self.live().exists())
+        card = self.store.read("A-1")[1]
+        self.assertEqual(card.status, "done")
+        self.assertNotIn("moved", card.body)
 
     def test_move_refuses_invalid_status(self) -> None:
         self.add()
