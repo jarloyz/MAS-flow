@@ -226,6 +226,4 @@ def problems(state_dir: Path, config: dict, handoff_keys: list[str], root: Path)
 
 def append_event(state_dir: Path, event: dict) -> None:
     """One ASCII JSON line in events.jsonl. The caller holds the state lock."""
-    state_dir.mkdir(parents=True, exist_ok=True)
-    with (state_dir / "events.jsonl").open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(event, ensure_ascii=True) + "\n")
+    state.append_ascii_event(state_dir, event)

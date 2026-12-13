@@ -76,6 +76,17 @@ class LogPlanTest(PlanCase):
         self.assertEqual(events(self.ws)[-1]["plan"], PLAN)
         self.assertEqual(events(self.ws)[-1]["story"], PLAN)
 
+    def test_log_plan_event_goes_through_state_writer(self):
+        path = self.ws.state("events.jsonl")
+        before = path.read_bytes() if path.exists() else b""
+        with mock.patch.object(state, "append_ascii_event", wraps=state.append_ascii_event) as writer:
+            run_log(self.ws, plan=PLAN, message="café")
+        writer.assert_called_once()
+        event = writer.call_args.args[1]
+        added = path.read_bytes()[len(before):]
+        self.assertEqual(added, (json.dumps(event, ensure_ascii=True) + "\n").encode("ascii"))
+        self.assertTrue(all(byte < 0x80 for byte in added))
+
     def test_log_plan_takes_the_state_lock(self):
         entered = []
         real = state.locked

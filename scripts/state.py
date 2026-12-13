@@ -197,6 +197,13 @@ def append_event(state_dir: Path, event: dict) -> None:
         handle.write(json.dumps(event, ensure_ascii=False) + "\n")
 
 
+def append_ascii_event(state_dir: Path, event: dict) -> None:
+    """One ASCII JSON line in events.jsonl: the only ASCII event writer. Takes no lock; the caller holds `locked`."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with (state_dir / "events.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(event, ensure_ascii=True) + "\n")
+
+
 def read_events(state_dir: Path) -> list[dict]:
     path = state_dir / "events.jsonl"
     events = []

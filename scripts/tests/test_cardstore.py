@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import multiprocessing
 import os
 import sys
@@ -395,6 +396,126 @@ class CardstoreTest(unittest.TestCase):
         with self.assertRaises(CardError):
             store.archive_many([])
         self.assertEqual(self.tree(self.base), before)
+
+    # archive_many rollback ----------------------------------------------------
+
+    def _fail_check_after_writes(self, count: int):
+        """Patch context: after `count` writes, `_check_tree` raises CardError (else the real one runs)."""
+        state_ = {"writes": 0, "flag": False}
+        real_write, real_check = CardStore.write, CardStore._check_tree
+
+        def write(self_: CardStore, path: Path, text: str) -> None:
+            real_write(self_, path, text)
+            state_["writes"] += 1
+            if state_["writes"] == count:
+                state_["flag"] = True
+
+        def check(self_: CardStore) -> None:
+            if state_["flag"]:
+                raise CardError("tree check failed")
+            real_check(self_)
+
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(CardStore, "write", write))
+        stack.enter_context(mock.patch.object(CardStore, "_check_tree", check))
+        return stack
+
+    def _after_writes(self, count: int, action):
+        """Patch context: run `action()` right after the `count`-th write."""
+        state_ = {"writes": 0}
+        real_write = CardStore.write
+
+        def write(self_: CardStore, path: Path, text: str) -> None:
+            real_write(self_, path, text)
+            state_["writes"] += 1
+            if state_["writes"] == count:
+                action()
+
+        return mock.patch.object(CardStore, "write", write)
+
+    def test_archive_many_post_write_check_failure_rolls_back(self) -> None:
+        store = self.make_three()
+        before = self.tree(self.base)
+        self.assertFalse(store.archive_dir.exists())
+        with self._fail_check_after_writes(2):
+            with self.assertRaises(CardError):
+                store.archive_many([("A-1", self.done), ("A-2", self.done)])
+        self.assertEqual(self.tree(self.base), before)
+        self.assertTrue(store.live_path("A-1").is_file())
+        self.assertTrue(store.live_path("A-2").is_file())
+
+    def test_archive_many_rollback_never_follows_symlinked_archive(self) -> None:
+        store = self.make_three()
+        store.archive_dir.mkdir()
+        outside = self.base / "outside"
+        outside.mkdir()
+        victim = outside / cardstore.file_name("A-1")
+        victim.write_bytes(b"precious outside bytes\n")
+        live = {cid: store.live_path(cid).read_bytes() for cid in ("A-1", "A-2")}
+
+        def swap_to_symlink() -> None:
+            os.rename(store.archive_dir, self.base / "archive-aside")
+            os.symlink(outside, store.archive_dir)
+
+        with self._after_writes(2, swap_to_symlink):  # the real _check_tree raises
+            with self.assertRaises(CardError):
+                store.archive_many([("A-1", self.done), ("A-2", self.done)])
+        self.assertEqual(victim.read_bytes(), b"precious outside bytes\n")
+        for cid, data in live.items():
+            self.assertEqual(store.live_path(cid).read_bytes(), data)
+
+        # (b) archive/ replaced by another REAL directory holding the same name
+        os.unlink(store.archive_dir)
+        os.rename(self.base / "archive-aside", store.archive_dir)
+        for entry in store.archive_dir.iterdir():
+            entry.unlink()
+        store.archive_dir.rmdir()
+        store.archive_dir.mkdir()
+        swapped = self.base / "swapped"
+        swapped.mkdir()
+        (swapped / cardstore.file_name("A-1")).write_bytes(b"other real dir bytes\n")
+
+        def swap_to_real_dir() -> None:
+            os.rename(store.archive_dir, self.base / "archive-aside-2")
+            os.rename(swapped, store.archive_dir)
+
+        with self._fail_check_after_writes(2), self._after_writes(2, swap_to_real_dir):
+            with self.assertRaises(CardError):
+                store.archive_many([("A-1", self.done), ("A-2", self.done)])
+        self.assertEqual((store.archive_dir / cardstore.file_name("A-1")).read_bytes(), b"other real dir bytes\n")
+        for cid, data in live.items():
+            self.assertEqual(store.live_path(cid).read_bytes(), data)
+
+    def test_archive_many_rollback_never_follows_symlinked_root(self) -> None:
+        store = self.make_three()
+        outside = self.base / "outside-tree"
+        (outside / "archive").mkdir(parents=True)
+        victim = outside / "archive" / cardstore.file_name("A-1")
+        victim.write_bytes(b"precious outside bytes\n")
+
+        def swap_root() -> None:
+            os.rename(self.root, self.base / "cards-aside")
+            os.symlink(outside, self.root)
+
+        with self._after_writes(2, swap_root):  # the real _check_tree raises
+            with self.assertRaises(CardError):
+                store.archive_many([("A-1", self.done), ("A-2", self.done)])
+        self.assertEqual(victim.read_bytes(), b"precious outside bytes\n")
+
+    def test_archive_many_rollback_error_keeps_original_exception(self) -> None:
+        store = self.make_three()
+        real_unlink = Path.unlink
+
+        def unlink(path: Path, *args, **kwargs) -> None:
+            if path.parent.name == "archive":
+                raise OSError("cannot unlink")
+            real_unlink(path, *args, **kwargs)
+
+        with self._fail_check_after_writes(2), mock.patch.object(Path, "unlink", unlink):
+            with self.assertRaises(CardError):
+                store.archive_many([("A-1", self.done), ("A-2", self.done)])
+        self.assertTrue(store.live_path("A-1").is_file())
+        self.assertTrue(store.live_path("A-2").is_file())
 
 
 if __name__ == "__main__":

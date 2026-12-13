@@ -361,6 +361,18 @@ class ProtocolConsistencyTest(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertNotIn("no slash directly follows a closing backtick", text)
 
+    def test_synced_architect_prompt_has_no_check1_workaround(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
+            config["runtimes"] = ["claude-code"]
+            ws = masflow.Workspace(Path(tmp), config)
+            agents = masflow.resolve_agents(ws)
+            values = masflow.placeholder_values(ws, agents)
+            masflow.RUNTIMES["claude-code"](ws, agents, values)
+            text = (Path(tmp) / ".claude" / "agents" / "architect.md").read_text(encoding="utf-8")
+        self.assertNotIn("no slash directly follows a closing backtick", text)
+        self.assertIn("no other backticked token starts with a slash", text)
+
     def test_guard_plan_review_rejects_spec_without_front_matter(self):
         text = (masflow.CORE_DIR / "guard.md").read_text(encoding="utf-8")
         section = text.split("## MODE `plan_review`", 1)[1].split("## MODE `code_audit`", 1)[0]
