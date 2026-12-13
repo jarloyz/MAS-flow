@@ -58,6 +58,19 @@ class CardfieldsTest(unittest.TestCase):
                     check(key, value, **options)
                 self.assertIn(key, str(raised.exception))
 
+    def test_wait_group_blocks_refuse_separator_and_control(self) -> None:
+        cases = [
+            ("wait", "a · b"), ("wait", "a\x07b"), ("wait", "a\nb"),
+            ("group", "a · b"), ("group", "a\x07b"),
+            ("blocks", "A-1 · B-2"), ("blocks", "A-\x071"),
+        ]
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                with self.assertRaises(FieldError) as raised:
+                    check(key, value, owner="C-3")
+                self.assertIn(key, str(raised.exception))
+        self.assertEqual(check("wait", "human"), "human")
+
     def test_sev_values(self) -> None:
         self.assertEqual(cardfields.SEVERITIES, ("blocker", "high", "med", "low", "info"))
         self.assertEqual(cardfields.FOLLOWUP_SEVERITIES, ("high", "med"))

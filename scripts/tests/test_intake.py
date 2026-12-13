@@ -83,6 +83,22 @@ class StoreGuardTest(IntakeCase):
         self.assertFalse((self.cards / ".lock").exists())
 
 
+class SevValueTest(IntakeCase):
+    def test_quoted_empty_sev_is_bad_sev(self):
+        self.add("C-1", sev='""')
+        data = self.run_intake()["data"]
+        self.assertEqual(data["bad_sev"], [{"id": "C-1", "value": ""}])
+
+    def test_bare_sev_is_absent(self):
+        self.add("C-1", sev="")
+        self.add("C-2", sev="null")
+        data = self.run_intake()["data"]
+        self.assertEqual(data["bad_sev"], [])
+        for card in data["cards"]:
+            with self.subTest(card=card["id"]):
+                self.assertNotIn("sev", card["fields"])
+
+
 class ReportTest(IntakeCase):
     def test_report_lists_cards_edges_cycles(self):
         self.add("A", after="B", files="a.py", classified="2026-01-01")
