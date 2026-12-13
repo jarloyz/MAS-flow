@@ -107,7 +107,7 @@ class RoleRoutingTest(unittest.TestCase):
         self.assertNotIn("[IDEA-<n>]", self.planner)
 
     def test_documenter_routes_remnants_by_the_rule(self):
-        self.assertTrue(sentences_with(self.phase6, "Remnants rule"))
+        self.assertTrue(sentences_with(self.phase6, "Route every remnant", "Remnants rule"))
         self.assertNotIn("as **Inbox** cards linked to their capability", self.documenter)
 
     def test_follow_up_story_sets_no_followup(self):
