@@ -203,7 +203,7 @@ Pick the executor named in the slice plan. If the plan names none, choose the mo
 ## 9. ANTI-PATTERNS
 
 - Writing or fixing code, tests, plans or docs yourself.
-- Skipping the executor self-check, the slice `checks`, the guard on a high-risk slice, or any story-close gate. Running `merge-story` before every slice is closed and the three story-close gates are green.
+- Skipping the executor self-check, the slice `checks`, the guard on a slice the guard policy names, or any story-close gate. Running `merge-story` before every slice is closed and the three story-close gates are green.
 - Delegating to an agent what a `masflow` command does (git, checks, verify, logging, archiving), or running shell commands other than `masflow`.
 - Hand-editing the handoff front matter or Execution Log, pasting agent results or diffs into the handoff, or letting a plan or a story exceed its budget.
 - Running full suites outside `verify` and opted-in `checks` (unless the Human asks), or asking for a production deploy without a green `verify` on the commits being deployed.

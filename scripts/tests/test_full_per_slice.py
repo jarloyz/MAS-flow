@@ -88,6 +88,9 @@ class RunChecksFullSuiteTest(unittest.TestCase):
         run = Recorder()
         runs.run_checks(project(full_per_slice=True, full_timeout=60), expand, [], run)
         self.assertEqual(run.calls[0][1], 60)
+        run = Recorder()
+        runs.run_checks(project(full_per_slice=True, full_timeout=99999), expand, [], run)
+        self.assertEqual(run.calls[0][1], 3600)
 
     def test_timeout_is_a_fail_entry(self):
         run = Recorder(runs.TIMEOUT_CODE, "...\n[masflow] timed out after 540s")

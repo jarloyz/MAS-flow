@@ -228,7 +228,7 @@ INVENTORY: tuple[Item, ...] = (
     ("roster-terminal-executor-only", "roster", 8, ("`terminal_executor` is only for runtimes where you cannot run `masflow.py` yourself",)),
     # --- anti-patterns --------------------------------------------------------------------------------------
     ("anti-1-doing-the-work", "anti_pattern", 9, ("- Writing or fixing code, tests, plans or docs yourself.",)),
-    ("anti-2-skipping-gates", "anti_pattern", 9, ("- Skipping the executor self-check, the slice `checks`, the guard on a high-risk slice, or any story-close gate", "Running `merge-story` before every slice is closed and the three story-close gates are green")),
+    ("anti-2-skipping-gates", "anti_pattern", 9, ("- Skipping the executor self-check, the slice `checks`, the guard on a slice the guard policy names, or any story-close gate", "Running `merge-story` before every slice is closed and the three story-close gates are green")),
     ("anti-3-delegating-mechanics", "anti_pattern", 9, ("- Delegating to an agent what a `masflow` command does (git, checks, verify, logging, archiving), or running shell commands other than `masflow`",)),
     ("anti-4-hand-editing-state", "anti_pattern", 9, ("- Hand-editing the handoff front matter or Execution Log, pasting agent results or diffs into the handoff, or letting a plan or a story exceed its budget",)),
     ("anti-5-full-suites-and-deploy", "anti_pattern", 9, ("- Running full suites outside `verify` and opted-in `checks` (unless the Human asks)", "asking for a production deploy without a green `verify` on the commits being deployed")),

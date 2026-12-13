@@ -94,7 +94,7 @@ def run_checks(project: dict, expand: Callable[[str], str], files: list[str], ru
             results.append({"command": "", "result": "fail", "output": "tests.full_per_slice is on but no tests.full command is configured",
                             "full_suite": True})
         else:
-            code, output = run(full_command, int(tests.get("full_timeout", 540)))
+            code, output = run(full_command, min(max(int(tests.get("full_timeout", 540)), 1), 3600))
             results.append({"command": full_command, "result": "pass" if code == 0 else "fail",
                             "output": "" if code == 0 else ANSI.sub("", output).strip()[-2500:], "full_suite": True})
     failed = [r for r in results if r["result"] == "fail"]
