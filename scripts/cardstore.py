@@ -23,7 +23,7 @@ import state
 
 OPEN_STATUSES = ("inbox", "ready", "in_progress", "blocked")
 STATUSES = OPEN_STATUSES + ("done",)
-FIELDS = ("cap", "track", "epic", "after", "owner", "next", "review")
+FIELDS = ("cap", "track", "epic", "after", "owner", "next", "review", "closes")
 SETTABLE = ("title",) + FIELDS
 NOTE_PREFIX = "  - "
 ARCHIVE_DIR = "archive"
@@ -379,15 +379,46 @@ class CardStore:
             return new_text
 
     def archive(self, card_id: str, change: Callable[[str], str]) -> str:
-        self._require_card(card_id)
+        return self.archive_many([(card_id, change)])[0]
+
+    def archive_many(self, changes: list[tuple[str, Callable[[str], str]]]) -> list[str]:
+        """Archive several live cards under ONE lock; return the new texts in input order.
+
+        Every card is read and every new text computed and checked (status `done`) before anything is
+        written, so a refusal, or a `change` that raises, leaves the store untouched. If a write fails,
+        the archive copies this call created are removed and the error propagates; live files are never
+        touched on failure. Not atomic across files: a crash between the writes and the unlinks leaves a
+        card both live and archived, which `find` refuses (no text is lost).
+        """
+        if not changes:
+            raise CardError("nothing to archive")
+        ids = [card_id for card_id, _ in changes]
+        if len(set(ids)) != len(ids):
+            raise CardError("the same card id appears twice")
+        for card_id in ids:
+            self._require_card(card_id)
         with self.locked():
-            path, card, text = self.read(card_id)
-            if path.parent == self.archive_dir:
-                raise CardError(f"card {card_id!r} is already archived")
-            new_card, new_text = self._changed(card, text, change)
-            if new_card.status != "done":
-                raise CardError("an archived card must have status done")
-            self.write(self.archive_path(card_id), new_text)
+            plan: list[tuple[Path, str, str]] = []
+            for card_id, change in changes:
+                path, card, text = self.read(card_id)
+                if path.parent == self.archive_dir:
+                    raise CardError(f"card {card_id!r} is already archived")
+                new_card, new_text = self._changed(card, text, change)
+                if new_card.status != "done":
+                    raise CardError("an archived card must have status done")
+                plan.append((path, card_id, new_text))
+            created: list[Path] = []
+            try:
+                for _, card_id, new_text in plan:
+                    target = self.archive_path(card_id)
+                    self.write(target, new_text)
+                    created.append(target)
+            except BaseException:
+                for target in created:
+                    with contextlib.suppress(OSError):
+                        target.unlink()
+                raise
             self._check_tree()
-            path.unlink()
-            return new_text
+            for path, _, _ in plan:
+                path.unlink()
+            return [new_text for _, _, new_text in plan]

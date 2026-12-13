@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import argparse
+import builtins
 import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import boardcli  # noqa: E402
+import cardstore  # noqa: E402
 import hygiene  # noqa: E402
+import planlane  # noqa: E402
 from tests.test_pipeline import CliCase  # noqa: E402
 
 
@@ -102,6 +108,154 @@ class BoardCliTest(CliCase):
         current = {"cards": hygiene.board_texts(output), "archive": {}}
         self.assertEqual(hygiene.text_loss(earlier, current), [])
         self.assertFalse((self.state / "cards").exists())
+
+    # ------------------------------------------------------------------ slice 4: closes, evidence, followup
+
+    def events_bytes(self) -> bytes:
+        path = self.state / "events.jsonl"
+        return path.read_bytes() if path.exists() else b""
+
+    def test_add_with_closes_cli(self):
+        self.envelope("add", "X", "--title", "Old")
+        self.envelope("add", "S", "--title", "T", "--closes", "X")
+        cards = self.envelope("query", "--fields", "id,closes")["data"]["cards"]
+        self.assertIn({"id": "S", "closes": "X"}, cards)
+
+    def test_closes_set_then_render(self):
+        self.envelope("add", "X", "--title", "Old")
+        self.envelope("add", "S", "--title", "T")
+        self.envelope("set", "S", "closes=X")
+        code, output = self.run_cli("board", "render")
+        self.assertEqual(code, 0, output)
+        line = next(item for item in output.splitlines() if "[S]" in item)
+        self.assertIn("· closes: X", line)
+
+    def test_set_unknown_closes_refused_cli(self):
+        self.envelope("add", "S", "--title", "T")
+        before = self.tree()
+        result = self.envelope("set", "S", "closes=NOPE", expect=2)
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(self.tree(), before)
+
+    def test_closes_survives_migrate_target(self):
+        with (self.state / "board.md").open("a", encoding="utf-8") as handle:
+            handle.write("- [S2] T · track: fast · closes: C-9\n")
+        out = self.root / "out"
+        self.assertEqual(self.envelope("migrate", "--target", str(out))["status"], "success")
+        code, output = self.run_cli("board", "render", "--dir", str(out))
+        self.assertEqual(code, 0, output)
+        self.assertIn("closes: C-9", output)
+
+    def test_close_evidence_round_trip(self):
+        self.envelope("add", "X", "--title", "Old")
+        self.envelope("add", "S", "--title", "T", "--closes", "X")
+        self.assertEqual(self.envelope("close", "S", expect=2)["status"], "rejected")
+        self.assertEqual(self.envelope("close", "S", "--evidence", "tests green")["status"], "success")
+        done = {card["id"] for card in self.envelope("query", "--status", "done")["data"]["cards"]}
+        self.assertEqual(done, {"S", "X"})
+
+    def test_followup_twice_one_card(self):
+        self.envelope("followup", "ST-1", "first", "--cap", "CAP-A-01")
+        self.envelope("followup", "ST-1", "second", "--cap", "CAP-A-01")
+        cards = self.envelope("query", "--fields", "id,cap", "--notes")["data"]["cards"]
+        self.assertEqual([card["id"] for card in cards], ["ST-1-FOLLOWUPS"])
+        text = json.dumps(cards)
+        self.assertIn("first", text)
+        self.assertIn("second", text)
+
+    def test_render_and_migrate_refuse_claude(self):
+        before, listing = self.tree(), sorted(p.name for p in self.root.iterdir())
+        result = self.envelope("render", "--out", str(self.root / ".claude" / "v.md"), expect=2)
+        self.assertEqual(result["status"], "rejected")
+        result = self.envelope("migrate", "--target", str(self.root / "x" / ".claude" / "c"), expect=2)
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), listing)
+
+    def test_each_write_appends_one_ascii_event(self):
+        base = {"ts", "story", "agent", "mode", "status", "cards", "message"}
+        steps = [
+            (("add", "X", "--title", "Old"), "board_add", set(), ["X"]),
+            (("add", "S", "--title", "T", "--closes", "X"), "board_add", set(), ["S"]),
+            (("note", "S", "caf\u00e9 remark"), "board_note", set(), ["S"]),
+            (("set", "S", "owner=ana"), "board_set", {"field", "value"}, ["S"]),
+            (("set", "S", "closes="), "board_set", {"field", "value"}, ["S"]),
+            (("move", "S", "ready"), "board_move", set(), ["S"]),
+            (("set", "S", "closes=X"), "board_set", {"field", "value"}, ["S"]),
+            (("close", "S", "--evidence", "ok"), "board_close", {"closed", "already_closed"}, ["S", "X"]),
+            (("followup", "ST-1", "later"), "board_followup", set(), ["ST-1-FOLLOWUPS"]),
+        ]
+        for args, mode, extra, cards in steps:
+            before = self.events_bytes()
+            self.envelope(*args)
+            added = self.events_bytes()[len(before):]
+            self.assertTrue(added.endswith(b"\n"), args)
+            self.assertEqual(added.count(b"\n"), 1, args)
+            self.assertTrue(all(byte < 0x80 for byte in added), args)
+            event = json.loads(added)
+            self.assertEqual(set(event), base | extra, args)
+            self.assertEqual((event["mode"], event["cards"], event["agent"], event["story"]), (mode, cards, "masflow", None))
+            self.assertLessEqual(len(event["message"]), 300)
+
+    def test_event_is_ascii_for_non_ascii_id(self):
+        store = cardstore.CardStore(self.state / "cards")
+        store.create("\u00d1-1", cardstore.format_card("\u00d1-1", "T", "inbox", {}))
+        before = self.events_bytes()
+        self.envelope("note", "\u00d1-1", "x")
+        added = self.events_bytes()[len(before):]
+        self.assertTrue(all(byte < 0x80 for byte in added))
+        self.assertEqual(json.loads(added)["cards"], ["\u00d1-1"])
+
+    def test_reads_and_refusals_append_no_event(self):
+        self.envelope("add", "C-1", "--title", "First")
+        before = self.events_bytes()
+        self.envelope("query")
+        self.run_cli("board", "render")
+        self.envelope("migrate")
+        self.envelope("add", "C-1", "--title", "Again", expect=2)
+        self.envelope("add", "S", "--title", "T")
+        before = self.events_bytes()
+        self.envelope("close", "NOPE", expect=2)
+        self.envelope("set", "S", "closes=NOPE", expect=2)
+        self.assertEqual(self.events_bytes(), before)
+
+    def test_missing_root_reads_and_refusals_create_nothing(self):
+        before, events = self.tree(), self.events_bytes()
+        self.assertFalse((self.state / "cards").exists())
+        self.envelope("query")
+        self.run_cli("board", "render")
+        self.envelope("note", "NOPE", "x", expect=2)
+        self.run_cli("board", "followup", "-bad", "t")
+        self.envelope("close", "NOPE", expect=2)
+        self.assertEqual(self.tree(), before)
+        self.assertFalse((self.state / "cards").exists())
+        self.assertEqual(self.events_bytes(), events)
+
+    def _run_in_process(self) -> dict:
+        args = argparse.Namespace(board_command="add", id="W-1", title="T", status="inbox",
+                                  **{option: None for option in boardcli._FIELD_OPTIONS})
+        return boardcli.run(self.state, args)
+
+    def test_audit_failure_is_warnings(self):
+        with mock.patch.object(planlane, "append_event", side_effect=OSError("disk full")):
+            result = self._run_in_process()
+        self.assertEqual(result["status"], "warnings")
+        self.assertIn("audit event not recorded", result["summary"])
+        self.assertIsNotNone(cardstore.CardStore(self.state / "cards").find("W-1"))
+
+        real_import = builtins.__import__
+
+        def broken(name, *args, **kwargs):
+            if name == "planlane":
+                raise SyntaxError("broken module")
+            return real_import(name, *args, **kwargs)
+        args = argparse.Namespace(board_command="add", id="W-2", title="T", status="inbox",
+                                  **{option: None for option in boardcli._FIELD_OPTIONS})
+        with mock.patch("builtins.__import__", side_effect=broken):
+            result = boardcli.run(self.state, args)
+        self.assertEqual(result["status"], "warnings")
+        self.assertIn("audit event not recorded", result["summary"])
+        self.assertIsNotNone(cardstore.CardStore(self.state / "cards").find("W-2"))
 
 
 if __name__ == "__main__":

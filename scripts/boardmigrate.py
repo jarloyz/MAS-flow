@@ -259,6 +259,9 @@ def _target_refusal(state_dir: Path, target: Path) -> tuple[Path | None, str | N
     """The resolved target when it may be written, else the cause of the refusal."""
     if str(target).startswith("-") or target.name.startswith("-"):
         return None, f"target {target} is option-like (starts with '-')"
+    cause = boardrender.claude_refusal(target)
+    if cause:
+        return None, f"target {target} refused: {cause}"
     try:
         info = os.lstat(target)
     except FileNotFoundError:
@@ -274,8 +277,6 @@ def _target_refusal(state_dir: Path, target: Path) -> tuple[Path | None, str | N
     state = Path(state_dir).resolve()
     if _inside(resolved, state):
         return None, f"target {resolved} is inside the state directory {state}"
-    if _inside(resolved, state.parent / ".claude"):
-        return None, f"target {resolved} is inside the workspace .claude directory"
     if ".git" in resolved.parts:
         return None, f"target {resolved} is inside a .git directory"
     if info is not None:
@@ -316,6 +317,26 @@ def _data(plan: Plan, paths: list[str], target: Path | None) -> dict:
             "duplicates": plan.duplicates, "target": str(target) if target else None}
 
 
+def _recheck_parent(resolved: Path) -> str | None:
+    try:
+        return boardrender.claude_refusal(resolved.parent.resolve(strict=True) / resolved.name)
+    except (OSError, RuntimeError) as exc:
+        return f"target {resolved} parent does not resolve: {exc}"
+
+
+def _recheck_target(resolved: Path) -> str | None:
+    try:
+        return boardrender.claude_refusal(resolved.resolve(strict=True))
+    except (OSError, RuntimeError) as exc:
+        return f"target {resolved} does not resolve: {exc}"
+
+
+def _swapped(data: dict, cause: str) -> dict:
+    LOG.warning("board migration refused at re-check: %s", cause)
+    data["refused"] = [{"id": "target", "cause": cause}]
+    return envelope("rejected", f"target refused: {cause}", data)
+
+
 def migrate(state_dir: Path, target: Path | None = None, day: str | None = None) -> dict:
     state_dir = Path(state_dir)
     day = day or date.today().isoformat()
@@ -339,9 +360,21 @@ def migrate(state_dir: Path, target: Path | None = None, day: str | None = None)
             data["refused"] = plan.refused + [{"id": "target", "cause": cause}]
             return envelope("rejected", f"target refused: {cause}", data)
         data["target"] = str(resolved)
+        cause = _recheck_parent(resolved)
+        if cause:
+            return _swapped(data, cause)
+        created = not os.path.lexists(resolved)
         resolved.mkdir(exist_ok=True)
         if not stat.S_ISDIR(os.lstat(resolved).st_mode):
             raise CardError(f"{resolved} must be a real directory (not a symlink)")
+        cause = _recheck_target(resolved)
+        if cause:
+            if created:
+                try:
+                    resolved.rmdir()
+                except OSError:
+                    pass
+            return _swapped(data, cause)
         store = CardStore(resolved)
         with store.locked():
             for path, text in sorted(plan.cards):

@@ -267,6 +267,201 @@ class QueryTests(BoardTestCase):
         self.assertEqual(tree(self.tmp), before)
 
 
+class ClosesTests(BoardTestCase):
+    def test_set_closes_records_ids(self) -> None:
+        for name in ("S", "X", "Y"):
+            self.add(name)
+        result = board.set_field(self.store, "S", "closes=X,  Y", day=DAY)
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["data"]["value"], "X, Y")
+        self.assertEqual(result["data"]["written"], [str(self.live("S"))])
+        card = self.store.read("S")[1]
+        self.assertEqual(card.fields["closes"], "X, Y")
+        self.assertIn(f"  - {DAY} closes: X, Y", card.body)
+
+    def test_add_with_closes(self) -> None:
+        self.add("X")
+        self.add("Y")
+        board.close(self.store, "Y", day=DAY)
+        result = board.add(self.store, "S", "T", {"closes": "X ,Y"}, day=DAY)
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(self.store.read("S")[1].fields["closes"], "X, Y")
+        self.assertEqual(result["data"]["written"], [str(self.live("S"))])
+
+    def test_closes_refuses_unknown_self_or_duplicate_id(self) -> None:
+        self.add("S")
+        self.add("X")
+        before = tree(self.tmp)
+        for value, named in (("NOPE", "NOPE"), ("S", "S"), ("X,X", "X"), ("X,", "empty"),
+                             ("-X", "-X"), ("X,a/b", "a/b")):
+            with self.subTest(value=value):
+                result = board.set_field(self.store, "S", "closes=" + value, day=DAY)
+                self.assert_no_write(result)
+                self.assertIn(named, result["summary"])
+                if value != "S":
+                    self.assert_no_write(board.add(self.store, "N", "T", {"closes": value}, day=DAY))
+        self.assertEqual(tree(self.tmp), before)
+
+    def test_replace_and_clear_closes_keep_old_value_in_text(self) -> None:
+        for name in ("S", "X", "Y"):
+            self.add(name)
+        board.set_field(self.store, "S", "closes=X", day=DAY)
+        board.set_field(self.store, "S", "closes=Y", day=DAY)
+        cleared = board.set_field(self.store, "S", "closes=", day=DAY)
+        self.assertEqual(cleared["status"], "success", cleared)
+        self.assertEqual(cleared["data"]["value"], "")
+        card = self.store.read("S")[1]
+        self.assertNotIn("closes", card.fields)
+        for line in ("closes: X", "closes: X -> Y", "closes cleared: Y"):
+            self.assertIn(f"  - {DAY} {line}", card.body)
+        self.assert_no_write(board.set_field(self.store, "S", "closes=", day=DAY))
+        self.assert_no_write(board.set_field(self.store, "S", "track=", day=DAY))
+        result = board.close(self.store, "S", day=DAY)
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["data"]["closed"], ["S"])
+        self.assertTrue(self.live("X").exists() and self.live("Y").exists())
+
+
+class CloseEvidenceTests(BoardTestCase):
+    def setup_cards(self) -> None:
+        self.add("X")
+        board.note(self.store, "X", "earlier", day=DAY)
+        self.add("Y")
+        self.add("S")
+        board.set_field(self.store, "S", "closes=X,Y", day=DAY)
+
+    def test_close_with_closes_needs_evidence(self) -> None:
+        self.setup_cards()
+        before = tree(self.tmp)
+        self.assert_no_write(board.close(self.store, "S", day=DAY))
+        self.assert_no_write(board.close(self.store, "S", day=DAY, evidence="  "))
+        self.assertEqual(tree(self.tmp), before)
+
+    def test_close_with_evidence_closes_listed_cards(self) -> None:
+        self.setup_cards()
+        result = board.close(self.store, "S", day=DAY, evidence="tests green")
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["data"]["closed"], ["S", "X", "Y"])
+        self.assertEqual(result["data"]["already_closed"], [])
+        self.assertEqual(len(result["data"]["written"]), 3)
+        for name in ("S", "X", "Y"):
+            self.assertFalse(self.live(name).exists())
+            self.assertEqual(self.store.read(name)[1].status, "done")
+        self.assertIn(f"  - {DAY} closed: tests green", self.store.read("S")[1].body)
+        x_body = self.store.read("X")[1].body
+        self.assertIn(f"  - {DAY} closed by S: tests green", x_body)
+        self.assertIn(f"  - {DAY} earlier", x_body)
+        self.assertIn("closed by S", self.store.read("Y")[1].body)
+
+    def test_close_evidence_without_closes(self) -> None:
+        self.add("S")
+        result = board.close(self.store, "S", day=DAY, evidence="proof")
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["data"]["closed"], ["S"])
+        self.assertIn(f"  - {DAY} closed: proof", self.store.read("S")[1].body)
+
+    def test_close_skips_already_closed_target(self) -> None:
+        self.setup_cards()
+        board.close(self.store, "X", day=DAY)
+        before = self.store.archive_path("X").read_bytes()
+        result = board.close(self.store, "S", day=DAY, evidence="proof")
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["data"]["already_closed"], ["X"])
+        self.assertEqual(result["data"]["closed"], ["S", "Y"])
+        self.assertEqual(self.store.archive_path("X").read_bytes(), before)
+
+    def test_close_refuses_closes_changed_before_lock(self) -> None:
+        self.setup_cards()
+        real = cardstore.CardStore.archive_many
+        snapshot: list = []
+
+        def archive_many(store, changes):
+            path = self.live("S")
+            path.write_text(cardstore.set_field(path.read_text(), "closes", "X"))
+            snapshot.append(tree(self.tmp))
+            return real(store, changes)
+        with mock.patch.object(cardstore.CardStore, "archive_many", archive_many):
+            result = board.close(self.store, "S", day=DAY, evidence="proof")
+        self.assert_no_write(result)
+        self.assertEqual(tree(self.tmp), snapshot[0])
+
+    def test_close_refuses_hand_edited_bad_closes(self) -> None:
+        self.add("S")
+        path = self.live("S")
+        for bad in ("S", "NOPE", "S2,,X", "a/b"):
+            with self.subTest(bad=bad):
+                path.write_text(cardstore.set_field(path.read_text(), "closes", bad))
+                before = tree(self.tmp)
+                self.assert_no_write(board.close(self.store, "S", day=DAY, evidence="p"))
+                self.assertEqual(tree(self.tmp), before)
+
+    def test_evidence_refuses_format_chars(self) -> None:
+        self.setup_cards()
+        before = tree(self.tmp)
+        for evidence in ("a\u202eb", "a\u200bb", "a\nb"):
+            with self.subTest(evidence=evidence):
+                self.assert_no_write(board.close(self.store, "S", day=DAY, evidence=evidence))
+        self.assertEqual(tree(self.tmp), before)
+
+
+class FollowupTests(BoardTestCase):
+    def test_followup_creates_then_appends(self) -> None:
+        first = board.followup(self.store, "HU-1", "T1", {"cap": "CAP-X-01"}, day=DAY)
+        self.assertEqual(first["status"], "success", first)
+        self.assertEqual(first["data"]["written"], [str(self.live("HU-1-FOLLOWUPS"))])
+        second = board.followup(self.store, "HU-1", "T2", {"cap": "CAP-X-01"}, day=DAY)
+        self.assertEqual(second["status"], "success", second)
+        card = self.store.read("HU-1-FOLLOWUPS")[1]
+        self.assertEqual(card.status, "inbox")
+        self.assertEqual(card.title, "Follow-ups of HU-1")
+        self.assertEqual(card.fields, {"cap": "CAP-X-01"})
+        self.assertLess(card.body.index("T1"), card.body.index("T2"))
+        self.assertEqual(len(board.query(self.store, status="all")["data"]["cards"]), 1)
+
+    def test_followup_create_race_appends(self) -> None:
+        real = cardstore.CardStore.create
+
+        def create(store, card_id, text):
+            rival = cardstore.append_note(cardstore.format_card(card_id, "Follow-ups of HU-1", "inbox", {}),
+                                          "created", DAY)
+            real(store, card_id, rival)
+            raise cardstore.CardError("a card file named x already exists")
+        with mock.patch.object(cardstore.CardStore, "create", create):
+            result = board.followup(self.store, "HU-1", "T1", day=DAY)
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(self.store.read("HU-1-FOLLOWUPS")[1].body.count("T1"), 1)
+
+    def test_followup_other_create_error_needs_human(self) -> None:
+        with mock.patch.object(cardstore.CardStore, "create", side_effect=cardstore.CardError("boom")):
+            self.assert_no_write(board.followup(self.store, "HU-1", "T1", day=DAY), "needs_human")
+
+    def test_followup_refuses_bad_story(self) -> None:
+        for story in ("", "-x", "a/b", "..", ".x"):
+            with self.subTest(story=story):
+                self.assert_no_write(board.followup(self.store, story, "T", day=DAY))
+        self.assertFalse((self.tmp / "cards").exists())
+        self.add("A-1")
+        before = tree(self.tmp)
+        self.assert_no_write(board.followup(self.store, "-x", "T", day=DAY))
+        self.assertEqual(tree(self.tmp), before)
+
+    def test_followup_refuses_bad_text_and_fields(self) -> None:
+        for text in ("a\u202eb", "a\nb", " "):
+            self.assert_no_write(board.followup(self.store, "HU-1", text, day=DAY))
+        self.assert_no_write(board.followup(self.store, "HU-1", "T", {"owner": "x"}, day=DAY))
+        self.assertFalse((self.tmp / "cards").exists())
+
+    def test_followup_refuses_archived_card_and_field_mismatch(self) -> None:
+        board.followup(self.store, "HU-1", "T1", {"cap": "CAP-X-01"}, day=DAY)
+        before = tree(self.tmp)
+        self.assert_no_write(board.followup(self.store, "HU-1", "T2", {"cap": "CAP-Y-01"}, day=DAY))
+        self.assertEqual(tree(self.tmp), before)
+        board.close(self.store, "HU-1-FOLLOWUPS", day=DAY)
+        before = tree(self.tmp)
+        self.assert_no_write(board.followup(self.store, "HU-1", "T2", day=DAY))
+        self.assertEqual(tree(self.tmp), before)
+
+
 class RefusalTests(BoardTestCase):
     def test_refusals_on_missing_root_create_nothing(self) -> None:
         before = tree(self.tmp)

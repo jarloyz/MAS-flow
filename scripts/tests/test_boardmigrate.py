@@ -211,6 +211,59 @@ class TargetTest(MigrateCase):
         self.assertEqual({"x.txt"}, {path.name for path in full.iterdir()})
         self.assertEqual("success", boardmigrate.migrate(self.state, lone, day=DAY)["status"])
 
+    def test_target_refuses_claude_component(self) -> None:
+        self.put_board(WORKSPACE_BOARD)
+        root = Path(self._temp.name).resolve()
+        (root / ".claude").mkdir()
+        before = tree(root)
+        for target in (root / ".claude" / "cards", root / ".claude"):
+            with self.subTest(target=str(target)):
+                result = boardmigrate.migrate(self.state, target, day=DAY)
+                self.assertEqual("rejected", result["status"], result)
+        self.assertEqual(before, tree(root))
+
+    def test_target_refuses_claude_after_symlink(self) -> None:
+        self.put_board(WORKSPACE_BOARD)
+        root = Path(self._temp.name).resolve()
+        (root / "real" / ".claude").mkdir(parents=True)
+        (root / "link").symlink_to(root / "real" / ".claude", target_is_directory=True)
+        before = tree(root)
+        result = boardmigrate.migrate(self.state, root / "link" / "cards", day=DAY)
+        self.assertEqual("rejected", result["status"], result)
+        self.assertEqual(before, tree(root))
+
+    def test_target_swapped_after_check_refused(self) -> None:
+        self.put_board(WORKSPACE_BOARD)
+        root = Path(self._temp.name).resolve()
+        (root / "real" / ".claude").mkdir(parents=True)
+        (root / "link").symlink_to(root / "real" / ".claude", target_is_directory=True)
+        before = tree(root)
+        target = root / "link" / "cards"
+        with mock.patch.object(boardmigrate, "_target_refusal", return_value=(target, None)):
+            result = boardmigrate.migrate(self.state, target, day=DAY)
+        self.assertEqual("rejected", result["status"], result)
+        self.assertEqual("target", result["data"]["refused"][0]["id"])
+        self.assertEqual(before, tree(root))
+        self.assertEqual([], list((root / "real" / ".claude").iterdir()))
+
+    def test_target_swapped_after_mkdir_removes_created_dir(self) -> None:
+        self.put_board(WORKSPACE_BOARD)
+        with mock.patch.object(boardmigrate, "_recheck_target", return_value="forced"):
+            result = boardmigrate.migrate(self.state, self.out, day=DAY)
+        self.assertEqual("rejected", result["status"], result)
+        self.assertFalse(self.out.exists())
+        self.assertEqual("forced", result["data"]["refused"][0]["cause"])
+
+    def test_target_symlink_loop_refused(self) -> None:
+        self.put_board(WORKSPACE_BOARD)
+        root = Path(self._temp.name).resolve()
+        (root / "l1").symlink_to(root / "l2")
+        (root / "l2").symlink_to(root / "l1")
+        before = tree(root)
+        result = boardmigrate.migrate(self.state, root / "l1" / "cards", day=DAY)
+        self.assertEqual("rejected", result["status"], result)
+        self.assertEqual(before, tree(root))
+
     def test_target_under_symlinked_parent_into_state_dir_refused(self) -> None:
         self.put_board(WORKSPACE_BOARD)
         link = Path(self._temp.name).resolve() / "link"
