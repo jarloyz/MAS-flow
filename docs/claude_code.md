@@ -54,7 +54,7 @@ Each subagent has its own context window; the orchestrator only receives its fin
 
 ### Tests and time
 
-Full suites are not the slow part (minutes); an agent reading, re-running and comparing their output is. Hence the tiers in the shared protocol: slice self-check, deterministic slice checks, related tests at story close, and full suites only in the daily `/masflow verify` (and before a deploy) — which is a script: it runs the suites, extracts the failing test names (from a JUnit report if `tests.junit` is set, from the output otherwise) and compares them with `.masflow/baseline.json`. Make the full suite itself fast too: run it in parallel when the stack supports it (e.g. Laravel `test --parallel` with paratest). Record the known failures once with `masflow.py verify --accept-baseline`.
+Full suites are not the slow part (minutes); an agent reading, re-running and comparing their output is. Hence the tiers in the shared protocol: slice self-check, deterministic slice checks, related tests at story close, and full suites only in the daily `/masflow verify` (and before a deploy) — which is a script: it runs the suites, extracts the failing test names (from a JUnit report if `tests.junit` is set, from the output otherwise) and compares them with `.masflow/baseline.json`. Make the full suite itself fast too: run it in parallel when the stack supports it (e.g. Laravel `test --parallel` with paratest). Record the known failures once with `masflow.py verify --accept-baseline`. A project that opts in (`tests.full_per_slice`) runs its full suite in the slice checks.
 
 ### Project configuration for the deterministic steps
 
@@ -70,12 +70,13 @@ Full suites are not the slow part (minutes); an agent reading, re-running and co
       {"run": "cd {project} && ./vendor/bin/phpstan analyse --no-progress {files}", "ext": [".php"], "under": ["app/", "routes/"]}
     ],
     "acceptance": ["cd {project} && ./scripts/smoke.sh"],
-    "tests": {"full": "…", "verify": "cd {project} && php artisan test --parallel --log-junit storage/junit.xml", "junit": "{project}/storage/junit.xml"}
+    "tests": {"full": "…", "verify": "cd {project} && php artisan test --parallel --log-junit storage/junit.xml", "junit": "{project}/storage/junit.xml", "full_per_slice": false}
   }]
 }
 ```
 
 - `slice_checks` — commands with a `{files}` placeholder (paths relative to the project), run by `masflow.py checks` on every slice. `ext`/`under` restrict which files a check receives. Without them the executor's self-check is the only slice check. A check must be green on the code as it is today: `checks` rejects on any non-zero exit, so keep pre-existing errors in the tool's own baseline (e.g. a PHPStan baseline) or every slice touching an old file is rejected. Files the slice deleted are skipped. Executors run the same command with `--no-log` in their self-check; only the orchestrator's run is recorded as the gate.
+- `tests.full_per_slice` — `false` by default; `true` makes `masflow.py checks` also run `tests.full` on every slice whatever files it touched, and a red suite rejects the slice (the executor's `checks --no-log` self-check runs it too); opt in only for a suite that is fast and green on `main`; `tests.full_timeout` (seconds, 1-3600, default 540, kept under the runtime's shell cap) bounds that run and a timeout rejects the slice; with it on, guard `code_audit` there runs only on `Risk: high` slices whose title starts with `[security]` (plus `extra_files` or a deviation); any value other than `true`/`false` is refused by `masflow.py check`.
 - `acceptance` — commands that exercise the running application; the tester runs them at story close.
 - `gates.guard_code_audit` — `risk` (default: the guard audits only high-risk slices) or `always`.
 - `parallel.slices` — how many executors may run at once on slices of the same wave (`1` = sequential). Above `1` the orchestrator runs every wave as wide as the plan allows: story branch created before launch, executors launched in one message, then commit, checks and guard one slice at a time in slice order; a failed slice is retried alone. Slices sharing an exclusive resource (GPU render, paid API, output directory) never share a wave. Use it when the test environments tolerate concurrent runs.

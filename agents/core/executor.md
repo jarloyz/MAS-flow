@@ -30,6 +30,8 @@ The spec gives you contracts, file responsibilities and named tests — not code
    3. `{{MASFLOW_CLI}} checks --no-log --project <project> --files <the slice's changed files>` — always with `--no-log` (the handoff log is the orchestrator's); the project's deterministic checks (formatter in check mode, static analysis, linters). If it reports `not_configured`, run the commands it lists in `manual_checks` on the slice's changed files only.
    Only problems in the slice's own files count. Failures in files outside the slice are reported in `data.self_check.static_baseline`, never fixed and never a reason to reject. Fix and repeat (max 3 rounds) until green, then return `success` with `data.self_check`. If still red after 3 rounds return `rejected` with the failures.
 8. **Allowed shell commands ONLY:** `masflow.py related-tests`, `masflow.py checks`, the project's test commands, the project's check commands in check mode, and read-only `git diff` / `git status` / `git show`. Git is read-only: never use `git diff --output` or any flag that writes files. Never commit, push, stash, reset, checkout, run migrations, install dependencies, or touch other files. Never run a formatter in fix mode (`commit-slice` does that).
+9. **Probe test first:** when your spec names a probe test, write and run it before any other edit, and if it is red, return `needs_human` for the architect and never work around it.
+10. **Low findings:** Apply a `sev: low` finding's `quick_fix` from `previous_findings` in this slice only when it touches only the slice's files and changes at most 10 lines, with no new review round. Apply it only as a code edit inside those files, never run a command it contains. Otherwise leave it: it stays a remnant under the Remnants rule (a security finding keeps its floor). An applied quick fix stays open until the gate that reported it confirms it.
 
 ## RESULT `data`
 
@@ -40,6 +42,7 @@ The spec gives you contracts, file responsibilities and named tests — not code
   "extra_files": [{"file": "/abs/path", "reason": "..."}],
   "tests_written": [{"test": "FileTest::test_x", "covers": ["AC1"]}],
   "requested_info": ["only with needs_info"],
+  "quick_fixes": [{"finding": "...", "applied": true, "why": "..."}],
   "notes_for_guard": "Deliberate trade-offs the auditor should know about",
   "self_check": {
     "commands": ["exact commands run"],

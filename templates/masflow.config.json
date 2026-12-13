@@ -52,7 +52,8 @@
         "preflight": [],
         "full": "cd {project} && npm test",
         "file": "cd {project} && npm test -- {file}",
-        "filter": "cd {project} && npm test -- -t \"{filter}\""
+        "filter": "cd {project} && npm test -- -t \"{filter}\"",
+        "full_per_slice": false
       },
       "checks": [],
       "slice_checks": [],

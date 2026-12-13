@@ -303,9 +303,15 @@ def render_guard_policy(ws: Workspace) -> str:
     mode = (ws.config.get("gates") or {}).get("guard_code_audit", "risk")
     if mode == "always":
         return "`guard` `code_audit` runs on **every** slice (`gates.guard_code_audit = always`)."
-    return ("`guard` `code_audit` runs only on slices the plan marks `Risk: high`, or when the executor reports `extra_files` or a "
+    text = ("`guard` `code_audit` runs only on slices the plan marks `Risk: high`, or when the executor reports `extra_files` or a "
             "deviation from the plan (`gates.guard_code_audit = risk`). Every other slice closes on a green self-check plus green "
             "`checks`; the guard reads it once, in the story-close `story_audit`.")
+    names = [f"`{p.get('name')}`" for p in ws.config.get("projects", []) if (p.get("tests") or {}).get("full_per_slice") is True]
+    if names:
+        text += (f" In projects that run their full suite per slice (`tests.full_per_slice`: {', '.join(names)}), the full suite runs in "
+                 "`checks`, so `code_audit` there runs only on `Risk: high` slices whose title starts with `[security]`, or when the "
+                 "executor reports `extra_files` or a deviation.")
+    return text
 
 
 def render_parallel(ws: Workspace) -> str:
@@ -757,6 +763,7 @@ def cmd_check(ws: Workspace) -> None:
         if not project.get("tests", {}).get("full"):
             problems.append(f"project {project.get('name')}: no tests.full command")
         problems += related_tests.validate_groups(project, ws.project_path(project))
+        problems += runs.config_problems(project)
         for entry in project.get("slice_checks", []):
             command = entry if isinstance(entry, str) else (entry or {}).get("run", "") if isinstance(entry, dict) else ""
             if "{files}" not in command:
