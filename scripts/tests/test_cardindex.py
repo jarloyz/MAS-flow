@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -223,26 +222,65 @@ class FailureTest(IndexCase):
         self.assertTrue(self.index.is_symlink())
         self.assertEqual(self.temps(), [])
 
-    def test_symlinked_temp_refused(self):
-        self.add("C-1")
-        outside = self.outside()
-        real_connect = sqlite3.connect
-        seen: list[int] = []
+    def _plant_after_check(self, outside: Path, seen: list[int]):
+        """Swap the freshly created temporary for a symlink right after the builder's fstat check passed."""
+        real_open, real_fstat = os.open, os.fstat
+        created: dict[int, Path] = {}
 
-        def planting(database, *args, **kwargs):
-            if isinstance(database, str) and cardindex.TEMP_PREFIX in database:
-                built = Path(urlparse(database).path)
+        def opening(path, flags, *args, **kwargs):
+            descriptor = real_open(path, flags, *args, **kwargs)
+            if cardindex.TEMP_PREFIX in str(path):
+                created[descriptor] = Path(path)
+            return descriptor
+
+        def statting(descriptor):
+            info = real_fstat(descriptor)
+            built = created.pop(descriptor, None) if isinstance(descriptor, int) else None
+            if built is not None:
                 seen.append(built.parent.stat().st_mode & 0o777)
                 built.unlink()
                 os.symlink(outside, built)
-            return real_connect(database, *args, **kwargs)
+            return info
 
-        with mock.patch("sqlite3.connect", side_effect=planting):
+        return mock.patch.multiple("os", open=opening, fstat=statting)
+
+    @unittest.skipUnless(hasattr(sqlite3.Connection, "serialize"), "sqlite3.Connection.serialize needs Python >= 3.11")
+    def test_symlinked_temp_refused(self):
+        self.add("C-1")
+        outside = self.outside(b"")
+        seen: list[int] = []
+        with self._plant_after_check(outside, seen):
             result = cardindex.run_index(self.state)
         self.assertEqual(seen, [0o700])
         self.assertNotEqual(result["status"], "success")
-        self.assertEqual(outside.read_bytes(), b"outside")
+        self.assertEqual(outside.read_bytes(), b"")
         self.assertFalse(self.index.exists())
+        self.assertEqual(self.temps(), [])
+
+    def test_fallback_path_refuses_symlink_planted_before_creation(self):
+        self.add("C-1")
+        outside = self.outside(b"")
+        real_mkdtemp = tempfile.mkdtemp
+
+        def planting(*args, **kwargs):
+            directory = real_mkdtemp(*args, **kwargs)
+            os.symlink(outside, Path(directory) / cardindex.INDEX_NAME)
+            return directory
+
+        with mock.patch.object(cardindex, "_has_serialize", return_value=False), \
+                mock.patch("tempfile.mkdtemp", side_effect=planting):
+            result = cardindex.run_index(self.state)
+        self.assertNotEqual(result["status"], "success")
+        self.assertEqual(outside.read_bytes(), b"")
+        self.assertFalse(self.index.exists())
+        self.assertEqual(self.temps(), [])
+
+    def test_fallback_path_builds_when_serialize_is_absent(self):
+        self.add("C-1")
+        with mock.patch.object(cardindex, "_has_serialize", return_value=False):
+            result = cardindex.run_index(self.state)
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(cardindex.counts(self.index)["cards"], 1)
         self.assertEqual(self.temps(), [])
 
     def test_hardlinked_temp_refused(self):

@@ -132,7 +132,7 @@ def _verified(conn: sqlite3.Connection, expect_digest: str) -> bool:
 
 
 def _ro_uri(path: Path) -> str:
-    return Path(os.path.abspath(path)).as_uri() + "?mode=ro&immutable=1&nofollow=1"
+    return Path(os.path.abspath(path)).as_uri() + "?mode=ro&immutable=1"
 
 
 def _require_regular(path: Path) -> None:
@@ -207,8 +207,38 @@ def _cleanup(tmp: Path | None) -> None:
         LOG.warning("index temporary directory %s not removed: %s", tmp, exc)
 
 
+def _has_serialize() -> bool:
+    return hasattr(sqlite3.Connection, "serialize")
+
+
+def _populate(conn: sqlite3.Connection, entries: list[tuple[Path, Card]], expect_digest: str) -> None:
+    _harden(conn)
+    _create_schema(conn)
+    _fill(conn, entries, expect_digest)
+    conn.commit()
+
+
+def _write_serialized(descriptor: int, entries: list[tuple[Path, Card]], expect_digest: str) -> None:
+    """Build the index in memory and write its bytes to the already-open private temporary file."""
+    conn = sqlite3.connect(":memory:")
+    try:
+        _populate(conn, entries, expect_digest)
+        data = conn.serialize()
+    finally:
+        conn.close()
+    view = memoryview(data)
+    while view:
+        view = view[os.write(descriptor, view):]
+    os.fsync(descriptor)
+
+
 def _build(state_dir: Path, entries: list[tuple[Path, Card]], expect_digest: str) -> Path:
-    """Build the index in a private temporary directory and replace `index.sqlite` atomically."""
+    """Build the index in a private temporary directory and replace `index.sqlite` atomically.
+
+    With `Connection.serialize` (Python >= 3.11) SQLite never opens the temporary file by name: the index is built in
+    memory and written through a descriptor opened with O_EXCL|O_NOFOLLOW. On older Pythons the file is created the same
+    way but SQLite then opens it by name; a symlink swapped in between is only detected afterwards (residual, low).
+    """
     state_dir = Path(state_dir)
     tmp: Path | None = None
     try:
@@ -217,20 +247,20 @@ def _build(state_dir: Path, entries: list[tuple[Path, Card]], expect_digest: str
         descriptor = os.open(built, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
             info = os.fstat(descriptor)
+            if not _is_single_regular(info):
+                raise IndexRefusal("needs_human", f"{built} is not a fresh single-link file")
+            identity = (info.st_dev, info.st_ino)
+            if _has_serialize():
+                _write_serialized(descriptor, entries, expect_digest)
         finally:
             os.close(descriptor)
-        if not _is_single_regular(info):
-            raise IndexRefusal("needs_human", f"{built} is not a fresh single-link file")
-        identity = (info.st_dev, info.st_ino)
-        conn = sqlite3.connect(built.as_uri() + "?mode=rw&nofollow=1", uri=True)
-        try:
-            conn.execute("PRAGMA journal_mode=OFF")
-            _harden(conn)
-            _create_schema(conn)
-            _fill(conn, entries, expect_digest)
-            conn.commit()
-        finally:
-            conn.close()
+        if not _has_serialize():
+            conn = sqlite3.connect(built.as_uri() + "?mode=rw", uri=True)
+            try:
+                conn.execute("PRAGMA journal_mode=OFF")
+                _populate(conn, entries, expect_digest)
+            finally:
+                conn.close()
         after = os.lstat(built)
         if not _is_single_regular(after) or (after.st_dev, after.st_ino) != identity:
             raise IndexRefusal("needs_human", f"{built} changed while it was built")
@@ -285,10 +315,13 @@ def ensure(state_dir: Path) -> IndexState:
     )
 
 
-def counts(path: Path) -> dict[str, int]:
-    """Row count of every `COUNT_TABLES` table, in that order."""
-    _require_regular(path)
-    conn = sqlite3.connect(_ro_uri(path), uri=True)
+def counts(path: Path, expect_digest: str | None = None) -> dict[str, int]:
+    """Row count of every `COUNT_TABLES` table, in that order; with `expect_digest` the schema and digest are checked."""
+    if expect_digest is not None:
+        conn = connect_ro(path, expect_digest)
+    else:
+        _require_regular(path)
+        conn = sqlite3.connect(_ro_uri(path), uri=True)
     try:
         _harden(conn)
         return {table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in COUNT_TABLES}
@@ -300,7 +333,7 @@ def run_index(state_dir: Path) -> dict:
     """Envelope of `masflow.py index`: build or reuse the card index and report its row counts."""
     try:
         result = ensure(state_dir)
-        totals = counts(result.path)
+        totals = counts(result.path, result.digest)
     except IndexRefusal as exc:
         LOG.warning("index refused: %s", exc)
         return board.envelope(exc.status, _line(exc), {})
