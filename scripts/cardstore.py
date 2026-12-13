@@ -239,8 +239,11 @@ class CardStore:
         if len(identity) != 2:
             return False
         for directory, expected in identity.items():
-            info = _lstat(directory)
-            if info is None or not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != expected:
+            try:
+                info = os.lstat(directory)
+            except OSError:
+                return False
+            if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != expected:
                 return False
         return True
 
@@ -369,6 +372,49 @@ class CardStore:
                 raise CardError(f"a card file named {file_name(card_id)} already exists")
             self.write(self._place(card), text)
 
+    def create_new(self, path: Path, text: str) -> tuple[int, int]:
+        """Create-only write; the caller holds the lock. Never replaces: an existing path raises CardError.
+
+        Returns (st_dev, st_ino) of the created file.
+        """
+        if not self._held:
+            raise CardError("create_new needs the store lock")
+        if path.parent not in (self.root, self.archive_dir):
+            raise CardError(f"{path} is outside the store")
+        self._check_tree()
+        if path.parent == self.archive_dir:
+            self.archive_dir.mkdir(exist_ok=True)
+            self._check_dir(self.archive_dir)
+        temporary = path.with_name(path.name + ".tmp")
+        if os.path.lexists(temporary):
+            info = _lstat(temporary)
+            if info is None or not stat.S_ISREG(info.st_mode):
+                raise CardError(f"{temporary} is not a regular file")
+            temporary.unlink()
+        linked = False
+        try:
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(text.encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.link(temporary, path, follow_symlinks=False)
+            except FileExistsError as exc:
+                raise CardError(f"{path} already exists") from exc
+            linked = True
+            created = os.lstat(path)
+            temporary.unlink()
+        except BaseException:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            if linked:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+            raise
+        LOG.info("card file created: %s", path)
+        return created.st_dev, created.st_ino
+
     def _changed(self, card: Card, text: str, change: Callable[[str], str]) -> tuple[Card, str]:
         new_text = change(text)
         new_card = parse_card(new_text)
@@ -402,8 +448,9 @@ class CardStore:
         (or the post-write tree check fails) the archive copies this call created, and an `archive/` it
         created, are removed and the original error propagates; live files are never touched on failure.
         The rollback runs only while the root and `archive/` still lstat as the same real directories
-        (device, inode) recorded before the writes, else it skips every step; each step ignores OSError. Not atomic across files: a crash between the writes and the unlinks leaves a
-        card both live and archived, which `find` refuses (no text is lost).
+        (device, inode) recorded before the writes, else it skips every step; each step ignores OSError.
+        Not atomic across files: a crash between the writes and the unlinks leaves a card both live and
+        archived, which `find` refuses (no text is lost).
         """
         if not changes:
             raise CardError("nothing to archive")
@@ -427,13 +474,19 @@ class CardStore:
             identity: dict[Path, tuple[int, int]] = {}
             try:
                 if not self._check_dir(self.archive_dir):
+                    root_info = _lstat(self.root)
                     self.archive_dir.mkdir()
                     made_archive = True
+                    archive_info = _lstat(self.archive_dir)
+                    if root_info is not None and archive_info is not None:
+                        identity[self.root] = (root_info.st_dev, root_info.st_ino)
+                        identity[self.archive_dir] = (archive_info.st_dev, archive_info.st_ino)
                     self._check_dir(self.archive_dir)
-                for directory in (self.root, self.archive_dir):
-                    info = _lstat(directory)
-                    if info is not None:
-                        identity[directory] = (info.st_dev, info.st_ino)
+                else:
+                    for directory in (self.root, self.archive_dir):
+                        info = _lstat(directory)
+                        if info is not None:
+                            identity[directory] = (info.st_dev, info.st_ino)
                 for _, card_id, new_text in plan:
                     target = self.archive_path(card_id)
                     self.write(target, new_text)
@@ -448,7 +501,8 @@ class CardStore:
                         with contextlib.suppress(OSError):
                             self.archive_dir.rmdir()
                 else:
-                    LOG.warning("archive_many rollback skipped: %s or %s changed identity", self.root, self.archive_dir)
+                    LOG.warning("archive_many rollback skipped: %s or %s changed identity", self.root,
+                                self.archive_dir)
                 raise
             for path, _, _ in plan:
                 path.unlink()

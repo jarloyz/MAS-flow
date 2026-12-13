@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import multiprocessing
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -516,6 +517,120 @@ class CardstoreTest(unittest.TestCase):
                 store.archive_many([("A-1", self.done), ("A-2", self.done)])
         self.assertTrue(store.live_path("A-1").is_file())
         self.assertTrue(store.live_path("A-2").is_file())
+
+    def test_archive_many_rollback_attempts_unlink(self) -> None:
+        store = self.make_three()
+        real_unlink = Path.unlink
+        calls: list[Path] = []
+
+        def unlink(path: Path, *args, **kwargs) -> None:
+            calls.append(path)
+            real_unlink(path, *args, **kwargs)
+
+        with self._fail_check_after_writes(2), mock.patch.object(Path, "unlink", unlink):
+            with self.assertRaises(CardError):
+                store.archive_many([("A-1", self.done), ("A-2", self.done)])
+        self.assertIn(store.archive_path("A-1"), calls)
+        self.assertFalse(store.archive_path("A-1").exists())
+
+    def test_archive_many_removes_new_archive_dir_when_check_fails(self) -> None:
+        store = self.make()
+        live = store.live_path("A-1").read_bytes()
+        real_check = CardStore._check_dir
+        state_ = {"mkdir_seen": False}
+        real_mkdir = Path.mkdir
+
+        def mkdir(path: Path, *args, **kwargs) -> None:
+            real_mkdir(path, *args, **kwargs)
+            if path == store.archive_dir:
+                state_["mkdir_seen"] = True
+
+        def check(self_: CardStore, path: Path) -> bool:
+            if state_["mkdir_seen"]:
+                raise CardError("check failed after mkdir")
+            return real_check(self_, path)
+
+        with mock.patch.object(Path, "mkdir", mkdir), mock.patch.object(CardStore, "_check_dir", check):
+            with self.assertRaisesRegex(CardError, "check failed after mkdir"):
+                store.archive_many([("A-1", self.done)])
+        self.assertFalse(store.archive_dir.exists())
+        self.assertEqual(store.live_path("A-1").read_bytes(), live)
+
+    def test_rollback_identity_lstat_error_keeps_original_error(self) -> None:
+        for error in (PermissionError("denied"), NotADirectoryError("not a dir")):
+            with self.subTest(error=type(error).__name__):
+                store = self.make_three()
+                real_lstat = os.lstat
+                armed = {"on": False}
+                real_same = CardStore._same_directories
+
+                def same(self_: CardStore, identity, error=error) -> bool:
+                    armed["on"] = True
+                    try:
+                        return real_same(self_, identity)
+                    finally:
+                        armed["on"] = False
+
+                def lstat(path, *args, error=error, **kwargs):
+                    if armed["on"]:
+                        raise error
+                    return real_lstat(path, *args, **kwargs)
+
+                with self._fail_check_after_writes(2), mock.patch.object(CardStore, "_same_directories", same), \
+                        mock.patch.object(os, "lstat", lstat):
+                    with self.assertRaisesRegex(CardError, "tree check failed"):
+                        store.archive_many([("A-1", self.done), ("A-2", self.done)])
+                self.assertTrue(store.live_path("A-1").is_file())
+                self.assertTrue(store.live_path("A-2").is_file())
+                self.assertTrue(store.archive_path("A-1").is_file())  # rollback skipped, not crashed
+                shutil.rmtree(self.root)
+
+    def test_cardstore_lines_fit_120(self) -> None:
+        lines = Path(cardstore.__file__).read_text(encoding="utf-8").splitlines()
+        long = [number for number, line in enumerate(lines, 1) if len(line) > 120]
+        self.assertEqual(long, [])
+
+    # create_new ---------------------------------------------------------------
+
+    def test_create_new_refuses_existing_file_and_symlink(self) -> None:
+        store = self.make()
+        outside = self.base / "outside.txt"
+        outside.write_bytes(b"outside\n")
+        existing = store.live_path("A-1")
+        link = store.live_path("B-1")
+        dangling = store.live_path("C-1")
+        os.symlink(outside, link)
+        os.symlink(self.base / "nowhere", dangling)
+        before = existing.read_bytes()
+        for path in (existing, link, dangling):
+            with self.subTest(path=path.name):
+                with store.locked():
+                    with self.assertRaises(CardError):
+                        store.create_new(path, card_text())
+        self.assertEqual(existing.read_bytes(), before)
+        self.assertEqual(outside.read_bytes(), b"outside\n")
+        self.assertTrue(os.path.islink(link) and os.readlink(link) == str(outside))
+        self.assertTrue(os.path.islink(dangling) and not dangling.exists())
+        self.assertEqual([name for name in os.listdir(self.root) if name.endswith(".tmp")], [])
+
+    def test_create_new_needs_lock_and_returns_identity(self) -> None:
+        store = self.make()
+        path = store.live_path("N-1")
+        text = card_text("N-1")
+        with self.assertRaises(CardError):
+            store.create_new(path, text)
+        with store.locked():
+            identity = store.create_new(path, text)
+        info = os.lstat(path)
+        self.assertEqual(identity, (info.st_dev, info.st_ino))
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+        self.assertEqual([name for name in os.listdir(self.root) if name.endswith(".tmp")], [])
+
+    def test_classifier_doc_uses_status_flag(self) -> None:
+        doc = Path(cardstore.__file__).resolve().parents[1] / "docs" / "classifier.md"
+        lines = doc.read_text(encoding="utf-8").splitlines()
+        self.assertIn("--status", lines[159])
+        self.assertNotIn("--estado", "\n".join(lines))
 
 
 if __name__ == "__main__":

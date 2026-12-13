@@ -937,6 +937,18 @@ def collect(
                     found[TEXT_LOSS_RULE] = text_loss(earlier, current)
             except (HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
                 causes.append(f"{TEXT_LOSS_RULE}: {exc}")
+            try:
+                import boardview  # lazy: boardview imports hygiene
+                from cardstore import CardError
+            except ImportError as exc:
+                causes.append(f"board view: {exc}")
+            else:
+                try:
+                    view_finding = boardview.drift(state_dir, text)
+                    if view_finding is not None:
+                        found.setdefault(TEXT_LOSS_RULE, []).append(view_finding)
+                except (CardError, HygieneError, OSError, UnicodeDecodeError, ValueError) as exc:
+                    causes.append(f"board view: {exc}")
     if enabled["unmerged_branch"]:
         try:
             found["unmerged_branch"] = unmerged_branches(resolved, prefix, main, story, parked_ids)

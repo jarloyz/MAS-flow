@@ -79,9 +79,13 @@ def register(sub) -> None:
     render = command("render", "render the cards as a board.md view (stdout, or create-only --out)")
     render.add_argument("--dir", type=Path, help="card directory (default: <state_dir>/cards)")
     render.add_argument("--out", type=Path, help="create this .md file instead of printing")
+    render.add_argument("--view", action="store_true",
+                        help="regenerate <state_dir>/board.md from the cards (needs cards/view.json)")
 
     migrate = command("migrate", "check board.md -> cards (check-only unless --target is outside the state dir)")
     migrate.add_argument("--target", type=Path, help="write the cards into this directory")
+    migrate.add_argument("--apply", action="store_true",
+                         help="migrate the live board.md into cards/ after a typed confirmation (exclusive with --target)")
 
 
 def _store(state_dir: Path) -> CardStore:
@@ -89,10 +93,18 @@ def _store(state_dir: Path) -> CardStore:
 
 
 def _render(state_dir: Path, args: argparse.Namespace) -> dict | str:
+    import boardview  # lazy: boardview imports hygiene and cardstore
+
+    if args.view:
+        if args.dir is not None or args.out is not None:
+            raise ValueError("--view cannot be combined with --dir or --out")
+        done = boardview.regenerate(Path(state_dir), None)
+        return board.envelope("success", f"board view {'regenerated' if done['changed'] else 'already current'}: "
+                              f"{done['path']}", done)
     directory = args.dir if args.dir is not None else Path(state_dir) / CARDS_DIR
     store = CardStore(directory)
     cards = [card.to_render() for _, card in store.cards(include_archive=True)]
-    text = boardrender.render(cards, boardrender.load_view(directory))
+    text = boardrender.render(cards, boardview.safe_view(boardrender.load_view(directory) or {}))
     if args.out is None:
         return text
     written = boardrender.write_out(state_dir, args.out, text)
@@ -121,7 +133,21 @@ def _dispatch(state_dir: Path, args: argparse.Namespace) -> dict | str:
         return board.query(_store(state_dir), status=args.status, cap=args.cap, fields=names, notes=args.notes)
     if name == "render":
         return _render(state_dir, args)
+    if getattr(args, "apply", False):
+        if args.target is not None:
+            raise ValueError("--apply and --target are exclusive")
+        return boardmigrate.apply(state_dir, getattr(args, "confirm", None), story=_story(state_dir))
     return boardmigrate.migrate(state_dir, args.target)
+
+
+def _story(state_dir: Path) -> str | None:
+    """The story id of the handoff front matter; None when idle, missing or unreadable (the id is untrusted text)."""
+    try:
+        meta, _ = state.split_front_matter((Path(state_dir) / "handoff.md").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    story = meta.get("story")
+    return story if isinstance(story, str) and story.strip() else None
 
 
 _AUDITED = frozenset({"add", "note", "set", "move", "close", "followup"})
@@ -154,10 +180,59 @@ def _audit(state_dir: Path, command: str, result: dict) -> dict:
     return result
 
 
+def _view_before(state_dir: Path) -> str | None:
+    """The generated view as it is before a card command; None when inactive or unreadable (lock-free)."""
+    import boardview
+
+    try:
+        return boardview.expected(state_dir) if boardview.is_active(state_dir) else None
+    except Exception as exc:  # the command itself decides; regeneration then checks the board for hand edits
+        LOG.info("board view before the command not available: %s", exc)
+        return None
+
+
+def _regenerate(state_dir: Path, command: str, result: dict, before: str | None) -> dict:
+    """Regenerate `board.md` after a card write; a refusal or failure keeps the card and becomes `warnings`."""
+    if command not in _AUDITED or result.get("status") not in ("success", "warnings"):
+        return result
+    import boardview
+
+    try:
+        if not boardview.is_active(state_dir):
+            return result
+        boardview.regenerate(state_dir, before)
+    except (ValueError, CardError, OSError) as exc:
+        LOG.warning("board %s: view not regenerated: %s", command, exc)
+        return board.envelope("warnings", f"{result.get('summary', '')}; view not regenerated: {exc}",
+                              result.get("data"))
+    return result
+
+
+def _event_log_refusal(state_dir: Path, args: argparse.Namespace) -> dict | None:
+    """An `error` envelope when events.jsonl is not a regular file and the command would write (checked first)."""
+    command = args.board_command
+    if command not in _AUDITED and not (command == "migrate" and getattr(args, "apply", False)):
+        return None
+    try:
+        state.check_event_log(state_dir)
+    except state.EventLogError as exc:
+        LOG.warning("board %s: event log refused: %s", command, exc)
+        return board.envelope("error", f"audit log refused, nothing written: {exc}")
+    return None
+
+
 def run(state_dir: Path, args: argparse.Namespace) -> dict | str:
     try:
-        result = _dispatch(Path(state_dir), args)
-        return _audit(Path(state_dir), args.board_command, result) if isinstance(result, dict) else result
+        state_dir = Path(state_dir)
+        refused = _event_log_refusal(state_dir, args)
+        if refused is not None:
+            return refused
+        before = _view_before(state_dir) if args.board_command in _AUDITED else None
+        result = _dispatch(state_dir, args)
+        if not isinstance(result, dict):
+            return result
+        result = _audit(state_dir, args.board_command, result)
+        return _regenerate(state_dir, args.board_command, result, before)
     except (ValueError, hygiene.HygieneError) as exc:
         LOG.info("board %s refused: %s", args.board_command, exc)
         return board.envelope("rejected", str(exc))
