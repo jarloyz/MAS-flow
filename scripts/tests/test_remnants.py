@@ -132,5 +132,67 @@ class RoleRoutingTest(unittest.TestCase):
         self.assertTrue(sentences_with(self.phase6, "one plain line", "quotes", "backticks"))
 
 
+ROUTING_NEEDLES = (
+    "else on the next card of the `plan.md` queue",
+    "`info` goes to `history.md` or `lessons.md` only",
+)
+POINTER_ROLES = ("planner", "documenter", "guard", "security", "orchestrator")
+SEV_VALUES = re.compile(r"sev:`?\s*((?:`?\w+`?\|)+`?\w+`?)")
+
+
+def sev_values(text: str) -> set[str]:
+    values = set()
+    for match in SEV_VALUES.finditer(text):
+        values.update(v.strip("`") for v in match.group(1).split("|"))
+    return values
+
+
+def repo_text(relative: str) -> str:
+    return (masflow.MASFLOW_DIR / relative).read_text(encoding="utf-8")
+
+
+class PointerTest(unittest.TestCase):
+    def test_role_prompts_point_without_restating(self):
+        packs = sorted(p.name for p in masflow.PACKS_DIR.iterdir() if p.is_dir())
+        ws = workspace(packs, ["claude-code"])
+        agents = masflow.resolve_agents(ws)
+        values = masflow.placeholder_values(ws, agents)
+        for role in POINTER_ROLES:
+            source = core_text(f"{role}.md")
+            self.assertIn("Remnants rule", source, role)
+            for needle in ROUTING_NEEDLES:
+                self.assertNotIn(needle, source, role)
+            agent = agents[role]
+            adapter = (masflow.CLAUDE_ORCHESTRATOR_ADAPTER if agent.is_orchestrator
+                       else masflow.CLAUDE_AGENT_ADAPTER.format(shell=""))
+            rendered = masflow.full_prompt(agent, values, adapter)
+            for needle in ROUTING_NEEDLES:
+                self.assertEqual(rendered.count(needle), 1, f"{role}: {needle}")
+
+    def test_docs_use_the_same_sev_values(self):
+        expected = {"blocker", "high", "med", "low", "info"}
+        line = next(l for l in remnants_section(shared_text()).splitlines() if l.startswith("`sev:` is set"))
+        shared = set(re.findall(r"`(\w+)`", re.sub(r"\([^)]*\)", "", line)))
+        self.assertEqual(shared, expected)
+        self.assertEqual(sev_values(repo_text("templates/board.md")), shared)
+        self.assertEqual(sev_values(repo_text("docs/protocol.md")), shared)
+
+    def test_role_docs_drop_free_followup_cards(self):
+        for name in ("docs/roles.md", "docs/workflow.md"):
+            text = repo_text(name)
+            self.assertIn("Remnants", text, name)
+            self.assertNotIn("follow-ups to the **Inbox**", text, name)
+            self.assertNotIn("follow-up cards", text, name)
+
+    def test_role_docs_drop_old_gate_severities(self):
+        for name in ("docs/roles.md", "docs/workflow.md"):
+            for line in repo_text(name).splitlines():
+                if "researcher" in line.lower():
+                    continue
+                for old in ("`critical`", "`warning`", "critical finding", "Critical finding"):
+                    self.assertNotIn(old, line, f"{name}: {line}")
+        self.assertIn("`sev: blocker` finding", repo_text("docs/workflow.md"))
+
+
 if __name__ == "__main__":
     unittest.main()

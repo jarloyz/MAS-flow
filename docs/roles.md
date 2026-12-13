@@ -17,7 +17,8 @@ MAS-Flow relies on agents with narrow responsibilities, a set of deterministic c
 **Mission:** Make the "what" and "why" explicit before anyone spends tokens on the "how".
 - Classifies the change into a track (`fast`, `standard`, `full`) that decides how much pipeline it needs.
 - Proposes 2-4 solution options scored on DDD impact, SOLID compliance, tech debt, reuse, regression risk, security, agent cost and time-to-value.
-- Splits a goal that does not fit one story (the slice budget) into an epic: a first story plus follow-up cards.
+- Splits a goal that does not fit one story (the slice budget) into an epic: a first story plus the follow-up stories as board cards.
+- Proposes out-of-scope ideas in `data.proposed_ideas`; no card exists until the Human approves it.
 - Waits for the Human to select an option, then writes the User Story + Acceptance Criteria into `handoff.md`.
 - **Model:** highest-capacity reasoning model — one run per story.
 
@@ -29,7 +30,7 @@ MAS-Flow relies on agents with narrow responsibilities, a set of deterministic c
 
 ### 2. The Documenter (Knowledge Keeper)
 **Mission:** Keep the memory of the system accurate and small.
-- **Phase 6:** history, product/functional/repository maps, board (card → Done).
+- **Phase 6:** history, product/functional/repository maps, board (card → Done); routes every story remnant by the Remnants rule in `_shared.md` (inherited note, `deuda:` line, history or at most one fallback card).
 - **Learning loop:** turns repeated rejections into a deterministic check when a tool can detect them, or into a role-scoped *Active Rule* otherwise; retires and merges rules to keep them inside their budget.
 - **Escape mode:** records defects no gate caught (verify regressions, bugs the Human reports), names the gate that should have caught them and what will catch them next time.
 - **Map mode** (`/masflow map`): turns survey results into the product map and rebuilds the other maps by area.
@@ -60,12 +61,13 @@ MAS-Flow relies on agents with narrow responsibilities, a set of deterministic c
 - **`plan_review`** — audits the Architect's plan before any code exists: AC traceability, slice rules, honest risk marks, specs that describe contracts rather than code.
 - **`code_audit`** — audits one slice, only when the plan marks it high-risk (or on every slice with `gates.guard_code_audit = always`).
 - **`story_audit`** — once per story, on the whole diff: plan conformance, architecture across slices, and the **AC proof** — the independent check that each acceptance criterion is covered by a test that would fail without the behaviour.
+- Findings carry `sev: blocker|high|med|low|info`; only `blocker` makes a gate return `rejected`.
 - Deterministic checks (formatter, static analysis, linters) are run by `masflow.py checks`, not by the Guard.
 
 ### 6.5 The Security Auditor (Adversarial Review Agent)
 - **Role:** Assumes the code may be wrong *or hostile* (agents can be steered by prompt injection, poisoned dependencies or hidden instructions) and trusts nothing it did not read itself.
 - **Two modes:** `threat_model` (in parallel with the Guard's plan review) lists the realistic abuse cases of the change and requires a control and a negative test for each; `story_audit` (story close) reads the whole story diff of every repository: backdoors and hidden behaviour, changes outside the plan or to the guardrails (CI, hooks, agent config), supply chain, secrets, access control, injection and AI-specific risks. A re-audit after a fix covers only the fix diff.
-- **Never fixes.** Critical findings become a fix slice; a suspected intentional backdoor stops the pipeline for the Human.
+- **Never fixes.** Findings use `sev:` and only a `sev: blocker` finding becomes a fix slice (the rest follow the Remnants rule); a suspected intentional backdoor stops the pipeline for the Human.
 - **Model:** highest-capacity reasoning model.
 
 ### 7. The Fixer (Escalation Agent)

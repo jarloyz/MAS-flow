@@ -18,7 +18,7 @@ Two ideas shape the flow:
 1. The **Planner** reads `handoff.md`, `core_architecture.md` and the maps.
 2. It proposes 2-4 scored solution options and assigns the **track**: `fast` (cosmetic/config), `standard` (one bounded context, no architect) or `full` (everything else). See the [Protocol](protocol.md).
 3. A goal that does not fit one story (more slices than the budget) is an **epic**: each option names the first story and the follow-up stories.
-4. **Human Decision:** the Human selects one option; the Planner writes the User Story + Acceptance Criteria into `handoff.md` and the follow-up stories as board cards.
+4. **Human Decision:** the Human selects one option; the Planner writes the User Story + Acceptance Criteria into `handoff.md` and the follow-up stories as board cards (an epic's stories only; other leftovers follow the Remnants rule).
 
 ## 2. Research and Context Phase
 1. The **Researcher** (the only agent that searches the codebase) reads `repository_map.md` and `functional_map.md`, then locates the relevant code.
@@ -47,7 +47,7 @@ Slices of the same wave (no shared file, no open dependency, no shared exclusive
 - the **Guard** reads the whole story diff (`story_audit`): plan conformance, architecture across slices, and the **AC proof** — for every acceptance criterion, would its test fail if the behaviour were removed?
 - the **Tester** runs the capability's test group plus the tests related to every file the story changed, and the project's acceptance commands (no full suite).
 
-A critical finding becomes one fix slice, after which only the gates that rejected run again, on the fix diff. A suspected backdoor stops everything for the Human. When all three are green the Orchestrator runs `git push-branch` and `git merge-story` (PR + merge into main) without asking; conflicts or a moved main stop for the Human.
+A `sev: blocker` finding becomes one fix slice, after which only the gates that rejected run again, on the fix diff. A suspected backdoor stops everything for the Human. When all three are green the Orchestrator runs `git push-branch` and `git merge-story` (PR + merge into main) without asking; conflicts or a moved main stop for the Human.
 
 **Verify (daily):** `/masflow verify` runs `masflow.py verify`: the full suite of every project on main, once, compared by test name with `baseline.json`. A regression goes to the Tester (which commit range, which story) and to the Documenter (an *Escape* in `lessons.md`: which gate should have caught it, and what will catch it next time). A deploy needs a green verify on the exact commits being deployed.
 
@@ -56,7 +56,7 @@ The **Documenter**, once the story is merged:
 1. Appends the story (decisions, files, rejections) to `history.md`.
 2. Updates `repository_map.md` and `functional_map.md`.
 3. Turns repeated rejections into a deterministic check when a tool can detect them, or into a role-scoped *Active Rule* otherwise — keeping the rules inside their budget by merging and retiring.
-4. Updates the story's capability in `product_map.md`, moves its card to **Done** and adds follow-ups to the **Inbox** of `board.md`.
+4. Updates the story's capability in `product_map.md`, moves its card to **Done** and routes the story's remnants by the Remnants rule (`_shared.md`): inherited notes on open cards, `deuda:` lines, history, never free Inbox cards.
 5. Proposes `core_architecture.md` changes for Human approval.
 
 Then `masflow.py archive-story` moves the handoff and the slice specs to `archive/<story>/` and resets the handoff. The next story starts in a fresh orchestrator session.
