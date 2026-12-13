@@ -124,6 +124,68 @@ class RenderTest(unittest.TestCase):
                 else:
                     self.assertIn("never rewrite, shorten or remove an existing card", generated)
 
+    MIGRATED = "On a migrated board"
+
+    @staticmethod
+    def _sentences(text: str) -> list[str]:
+        return [part.strip() for part in re.split(r"(?<=[.|]) +(?=[A-Z`])", text) if part.strip()]
+
+    def _migrated_text(self, name: str) -> str:
+        text = (masflow.CORE_DIR / f"{name}.md").read_text(encoding="utf-8")
+        if name == "_shared":
+            text = next(line for line in text.splitlines() if line.startswith("| `board.md`"))
+        line = next(line for line in text.splitlines() if self.MIGRATED in line)
+        return line[line.index(self.MIGRATED):]
+
+    def _sentence_with(self, text: str, *needles: str) -> str:
+        hits = [s for s in self._sentences(text) if all(n in s for n in needles)]
+        self.assertTrue(hits, f"no sentence holds {needles}")
+        return hits[0]
+
+    def test_board_write_clauses_shared(self):
+        text = self._migrated_text("_shared")
+        writes = self._sentence_with(text, "cards/view.json", "never edited by hand")
+        for needle in ("masflow.py board add", "note", "move", "close --evidence", "followup", "`closes:`"):
+            self.assertIn(needle, writes)
+        self._sentence_with(text, "Human-only", "migrate --apply")
+        self._sentence_with(text, "`boardmigrate.apply`", "pseudo-terminal")
+        self._sentence_with(text, "`cards/`", "never create, edit or delete")
+        self._sentence_with(text, "`board_migrate`", "tampering")
+        self.assertIn("`sev: blocker`", self._sentence_with(text, "`board_migrate`", "tampering"))
+        with tempfile.TemporaryDirectory() as tmp:
+            config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
+            config["runtimes"] = ["claude-code"]
+            ws = masflow.Workspace(Path(tmp), config)
+            agents = masflow.resolve_agents(ws)
+            values = masflow.placeholder_values(ws, agents)
+            masflow.RUNTIMES["claude-code"](ws, agents, values)
+            generated = (Path(tmp) / ".claude" / "agents" / "documenter.md").read_text(encoding="utf-8")
+            for needle in ("never create, edit or delete", "pseudo-terminal", "is tampering", "close --evidence"):
+                self.assertIn(needle, generated)
+
+    def test_board_write_clauses_planner(self):
+        text = self._migrated_text("planner")
+        sentence = self._sentence_with(text, "board add")
+        for needle in ("--status ready", "--cap", "--track", "`IDEA-*`", "never edit `board.md`"):
+            self.assertIn(needle, sentence)
+
+    def test_board_write_clauses_documenter(self):
+        text = self._migrated_text("documenter")
+        sentence = self._sentence_with(text, "board close")
+        for needle in ("--evidence", "board note", "board followup", "never trim by hand"):
+            self.assertIn(needle, sentence)
+
+    def test_no_clause_lets_agents_apply_or_touch_view(self):
+        for name in ("_shared", "planner", "documenter"):
+            text = (masflow.CORE_DIR / f"{name}.md").read_text(encoding="utf-8")
+            sentences = self._sentences(text)
+            for sentence in sentences:
+                if "migrate --apply" in sentence:
+                    self.assertTrue("Human-only" in sentence or "never" in sentence, f"{name}: {sentence}")
+                if "view.json" in sentence and re.search(r"delet|remov|edit", sentence):
+                    self.assertTrue("Human-only" in sentence or "never" in sentence, f"{name}: {sentence}")
+            self.assertTrue(any("migrate --apply" in s or "view.json" in s for s in sentences) or name != "_shared")
+
     CONTROL_PHRASES = (
         "Never starts a story, never runs `/masflow next` steps, delegates only read-only agents, runs no state-changing `masflow` command",
         "refuse and give that prompt instead",
