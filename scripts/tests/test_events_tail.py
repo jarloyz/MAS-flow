@@ -1,6 +1,7 @@
 """Bounded events.jsonl read at session start (AC10, RC6, W1): state.read_events_tail, hygiene, panel, hook."""
 import hashlib
 import json
+import os
 import re
 import sys
 import tempfile
@@ -59,11 +60,11 @@ class ReadEventsTailTest(TailCase):
     def test_reads_only_the_last_max_bytes(self) -> None:
         events_path(self.tmp).write_bytes(filler(200))
         requested: list[int] = []
-        real_open = Path.open
+        real_fdopen = os.fdopen
 
-        def spy(path, mode="r", *args, **kwargs):
-            handle = real_open(path, mode, *args, **kwargs)
-            if "b" not in mode or path.name != "events.jsonl":
+        def spy(descriptor, mode="r", *args, **kwargs):
+            handle = real_fdopen(descriptor, mode, *args, **kwargs)
+            if "b" not in mode:
                 return handle
             real_read = handle.read
 
@@ -75,7 +76,7 @@ class ReadEventsTailTest(TailCase):
                 read=read, seek=handle.seek, __enter__=lambda s: s, __exit__=lambda s, *a: handle.close()
             )
 
-        with mock.patch.object(Path, "open", spy):
+        with mock.patch.object(state.os, "fdopen", spy):
             events, truncated = state.read_events_tail(self.tmp, 1000)
         self.assertTrue(truncated)
         self.assertTrue(requested)

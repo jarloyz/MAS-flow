@@ -9,6 +9,7 @@ given and the store it loads, so a later writer can re-plan the same bytes again
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -17,7 +18,7 @@ import re
 import stat
 from datetime import date
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 import board
 import boardcli
@@ -597,6 +598,75 @@ def _record(state_dir: Path, status: str, outcome: str, digest: str, applied: di
     return None
 
 
+class _Written(NamedTuple):
+    """What the operations loop did, read by `_apply` after the store lock is released."""
+    operations: list[dict]
+    done: int
+    failure: str | None
+    applied: dict
+    problems: list[str]
+
+
+def _render_before(state_dir: Path) -> str | dict:
+    """The board view as rendered now, or the `needs_human` envelope when it cannot be rendered."""
+    try:
+        return boardview.expected(state_dir)
+    except (ValueError, CardError, OSError) as exc:
+        LOG.warning("intake apply: board view unreadable: %s", exc)
+        return _envelope("needs_human", f"cannot render the board view, nothing was written: {exc}",
+                         {"error": str(exc)}, "intake apply: view unreadable")
+
+
+def _write_plan(store: CardStore, state_dir: Path, raw: bytes, data: dict, phases: object) -> dict | _Written:
+    """Re-plan, compare and write under the caller's store session; an envelope when nothing may be written."""
+    try:
+        again = plan(raw, state_dir, phases)
+    except (ProposalError, CardError, OSError) as exc:
+        LOG.warning("intake apply: re-plan failed: %s", exc)
+        return _envelope("rejected", f"the card store cannot be planned again: {exc}; nothing was written",
+                         {"error": str(exc)}, "intake apply: re-plan failed")
+    if "problems" in again:
+        return _envelope("rejected", "the plan no longer validates (store changed during confirmation); "
+                         "nothing was written", again, "intake apply: re-plan has problems")
+    again["path"] = data["path"]
+    if _canonical(again) != _canonical(data):
+        LOG.warning("intake apply: store changed during confirmation of %s", data["digest"])
+        return _envelope("rejected", "the plan changed during confirmation; nothing was written", data,
+                         "intake apply: changed during confirm")
+
+    day = date.today().isoformat()
+    before = _render_before(state_dir)
+    if isinstance(before, dict):
+        return before
+    operations = _operations(store, data, phases, day)
+    cards: set[str] = set()
+    closed: list[str] = []
+    counts = {"field": 0, "note": 0}
+    failure: str | None = None
+    done = 0
+    for operation in operations:
+        result = operation["call"]()
+        if result["status"] != "success":
+            failure = f"{operation['label']}: {result['summary']}"
+            break
+        done += 1
+        cards.add(operation["card"])
+        if operation["kind"] == "close":
+            closed.extend(item for item in result["data"]["closed"] if item not in closed)
+            cards.update(result["data"]["closed"])
+        else:
+            counts[operation["kind"]] += 1
+    applied = {"cards": sorted(cards), "fields": counts["field"], "notes": counts["note"], "closed": closed}
+    problems: list[str] = []
+    if done:
+        try:
+            boardview.regenerate(state_dir, before, store=store)
+        except (ValueError, CardError, OSError) as exc:
+            LOG.warning("intake apply: view not regenerated: %s", exc)
+            problems.append(f"view not regenerated: {exc}")
+    return _Written(operations, done, failure, applied, problems)
+
+
 def _apply(state_dir: Path, raw: bytes, data: dict, phases: object, approve: str,
            confirm: Callable[[str, str], bool] | None) -> dict:
     """The confirmed write of a valid plan; `raw` are the bytes the plan came from (the file is never read again)."""
@@ -618,57 +688,25 @@ def _apply(state_dir: Path, raw: bytes, data: dict, phases: object, approve: str
     except OSError as exc:
         return _envelope("error", f"cannot write the audit event, nothing was written: {exc}", {"error": str(exc)},
                          "intake apply: event log refused")
-    try:
-        again = plan(raw, state_dir, phases)
-    except (ProposalError, CardError, OSError) as exc:
-        LOG.warning("intake apply: re-plan failed: %s", exc)
-        return _envelope("rejected", f"the card store cannot be planned again: {exc}; nothing was written",
-                         {"error": str(exc)}, "intake apply: re-plan failed")
-    if "problems" in again:
-        return _envelope("rejected", "the plan no longer validates (store changed during confirmation); "
-                         "nothing was written", again, "intake apply: re-plan has problems")
-    again["path"] = data["path"]
-    if _canonical(again) != _canonical(data):
-        LOG.warning("intake apply: store changed during confirmation of %s", digest)
-        return _envelope("rejected", "the plan changed during confirmation; nothing was written", data,
-                         "intake apply: changed during confirm")
-
-    day = date.today().isoformat()
+    unreadable = _render_before(state_dir)  # nothing is locked or created when the view cannot be rendered
+    if isinstance(unreadable, dict):
+        return unreadable
     store = CardStore(state_dir / boardview.CARDS_DIR)
-    try:
-        before = boardview.expected(state_dir)
-    except (ValueError, CardError, OSError) as exc:
-        LOG.warning("intake apply: board view unreadable: %s", exc)
-        return _envelope("needs_human", f"cannot render the board view, nothing was written: {exc}",
-                         {"error": str(exc)}, "intake apply: view unreadable")
-    operations = _operations(store, data, phases, day)
-    cards: set[str] = set()
-    closed: list[str] = []
-    counts = {"field": 0, "note": 0}
-    failure: str | None = None
-    done = 0
-    for operation in operations:
-        result = operation["call"]()
-        if result["status"] != "success":
-            failure = f"{operation['label']}: {result['summary']}"
-            break
-        done += 1
-        cards.add(operation["card"])
-        if operation["kind"] == "close":
-            closed.extend(item for item in result["data"]["closed"] if item not in closed)
-            cards.update(result["data"]["closed"])
-        else:
-            counts[operation["kind"]] += 1
-    applied = {"cards": sorted(cards), "fields": counts["field"], "notes": counts["note"], "closed": closed}
+    writes = any(data["changes"][kind] for kind in ("fields", "notes", "merges", "closes"))
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(store.session() if writes else contextlib.nullcontext())
+        except (CardError, state.UnsafeFileError) as exc:
+            LOG.warning("intake apply: store lock refused: %s", exc)
+            return _envelope("needs_human", f"card store is in an unsafe state, nothing was written: {exc}",
+                             {"error": str(exc)}, "intake apply: store lock refused")
+        written = _write_plan(store, state_dir, raw, data, phases)
+    if isinstance(written, dict):
+        return written
+    operations, done, failure, applied, problems = written
     outcome = "applied" if failure is None else "partial"
     data["applied"] = applied
-    problems: list[str] = []
     if done:
-        try:
-            boardview.regenerate(state_dir, before)
-        except (ValueError, CardError, OSError) as exc:
-            LOG.warning("intake apply: view not regenerated: %s", exc)
-            problems.append(f"view not regenerated: {exc}")
         error = _record(state_dir, "success" if failure is None else "needs_human", outcome, digest, applied)
         if error:
             problems.append(f"audit event not recorded: {error}")

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import masflow  # noqa: E402
 import state  # noqa: E402
+from tests import test_plancheck as plancheck_tests  # noqa: E402
 
 SCRIPT = masflow.MASFLOW_DIR / "scripts" / "masflow.py"
 TEMPLATE = masflow.TEMPLATES_DIR / masflow.CONFIG_NAME
@@ -82,6 +84,60 @@ class EventLogGuardTest(unittest.TestCase):
         self.assertNotIn("Traceback", done.stdout + done.stderr)
         self.assertEqual(handoff.read_text(encoding="utf-8"), handoff_before)
         self.assertEqual(self.outside.read_text(encoding="utf-8"), "keep\n")
+
+
+class EventReadingCommandsTest(plancheck_tests.PlanCheckCase):
+    """plan-check (not plan-seal): it fetches first, then reads the events under the lock, so a refusal here proves
+    the reader itself refused. Run through `masflow.main` so the real `EventLogError` -> `refuse` wiring is used."""
+
+    def run_main(self) -> tuple[int | None, str, list[BaseException]]:
+        out = io.StringIO()
+        result: dict = {}
+        caught: list[BaseException] = []
+
+        def work():
+            try:
+                masflow.main()
+            except SystemExit as exc:
+                result["code"] = exc.code
+            except BaseException as exc:  # noqa: BLE001 - recorded for the assertion
+                caught.append(exc)
+
+        argv = ["masflow.py", "plan-check", plancheck_tests.PLAN]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(masflow, "find_workspace", return_value=self.ws), \
+                mock.patch("sys.stdout", out):
+            thread = threading.Thread(target=work, daemon=True)
+            thread.start()
+            thread.join(20)
+        self.assertFalse(thread.is_alive(), "plan-check blocked on events.jsonl")
+        return result.get("code"), out.getvalue(), caught
+
+    def test_event_reading_commands_refuse_fifo_and_directory_log(self):
+        self.sealed_plan()
+        events = self.state / "events.jsonl"
+        handoff = self.state / "handoff.md"
+        handoff.write_bytes(b"live handoff\n")
+        events.unlink()
+        for kind in ("fifo", "directory"):
+            with self.subTest(kind=kind):
+                if kind == "fifo":
+                    os.mkfifo(events)
+                else:
+                    events.mkdir()
+                try:
+                    code, printed, caught = self.run_main()
+                finally:
+                    if events.is_dir():
+                        events.rmdir()
+                    else:
+                        events.unlink()
+                self.assertEqual(caught, [])
+                self.assertEqual(code, 1, printed)
+                envelope = json.loads(printed)
+                self.assertEqual(envelope["status"], "error")
+                self.assertIn("events.jsonl", envelope["summary"])
+                self.assertNotIn("Traceback", printed)
+                self.assertEqual(handoff.read_bytes(), b"live handoff\n")
 
 
 class BoardWiringTest(unittest.TestCase):
@@ -226,6 +282,68 @@ class IntakeWiringTest(unittest.TestCase):
         written = json.loads((self.root / ".claude" / "settings.json").read_text(encoding="utf-8"))
         self.assertIn(rule, written["permissions"]["deny"])
         self.assertTrue(fnmatch.fnmatchcase("python3 /x/masflow.py intake --apply p.json --approve d", "*masflow*intake*--approve*"))
+
+
+class UnsafeStateWiringTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        shutil.copy(TEMPLATE, self.root / masflow.CONFIG_NAME)
+        self.cli("init", "--yes")
+        self.state_dir = self.root / ".masflow"
+        self.outside = self.root / "outside.txt"
+        self.outside.write_text("keep\n", encoding="utf-8")
+
+    def cli(self, *args: str) -> tuple[int, dict]:
+        done = subprocess.run([sys.executable, str(SCRIPT), "--workspace", str(self.root), *args],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertNotIn("Traceback", done.stdout + done.stderr)
+        try:
+            return done.returncode, json.loads(done.stdout)
+        except json.JSONDecodeError:
+            return done.returncode, {}
+
+    def test_log_and_board_note_refuse_hard_linked_event_log(self):
+        cards = self.state_dir / "cards"
+        cards.mkdir(exist_ok=True)
+        (cards / "view.json").write_text("{}", encoding="utf-8")
+        events = self.state_dir / "events.jsonl"
+        events.unlink(missing_ok=True)
+        events.write_text("one\n", encoding="utf-8")
+        twin = self.root / "events-twin.jsonl"
+        os.link(events, twin)
+        handoff = self.state_dir / "handoff.md"
+        handoff_before = handoff.read_bytes()
+        cards_before = tree(cards)
+        code, envelope = self.cli("log", "--agent", "x", "--status", "success", "--message", "m")
+        self.assertEqual(code, 1)
+        self.assertEqual(envelope["status"], "error")
+        self.assertIn("events.jsonl", envelope["summary"])
+        self.cli("board", "note", "C-1", "a remark")
+        self.assertEqual(handoff.read_bytes(), handoff_before)
+        self.assertEqual(tree(cards), cards_before)
+        self.assertEqual(events.read_bytes(), b"one\n")
+        self.assertEqual(twin.read_bytes(), b"one\n")
+
+    def test_unsafe_lock_ends_in_envelope(self):
+        lock = self.state_dir / ".lock"
+        lock.write_text("content", encoding="utf-8")
+        handoff = self.state_dir / "handoff.md"
+        before = handoff.read_bytes()
+        code, envelope = self.cli("log", "--agent", "x", "--status", "success", "--message", "m")
+        self.assertEqual(code, 1)
+        self.assertEqual(envelope["status"], "error")
+        self.assertIn("unsafe state file refused", envelope["summary"])
+        self.assertEqual(handoff.read_bytes(), before)
+        lock.write_text("", encoding="utf-8")
+        cards = self.state_dir / "cards"
+        self.assertEqual(self.cli("board", "add", "C-1", "--title", "First")[1]["status"], "success")
+        (cards / ".lock").write_text("outside-ish content", encoding="utf-8")
+        code, envelope = self.cli("board", "note", "C-1", "a remark")
+        self.assertEqual(envelope["status"], "needs_human")
+        self.assertEqual((cards / ".lock").read_text(encoding="utf-8"), "outside-ish content")
+        self.assertEqual(self.outside.read_text(encoding="utf-8"), "keep\n")
 
 
 if __name__ == "__main__":

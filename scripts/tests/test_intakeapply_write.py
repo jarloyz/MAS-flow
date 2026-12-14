@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import date
 from pathlib import Path
@@ -14,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import board  # noqa: E402
 import boardview  # noqa: E402
 import cardfields  # noqa: E402
+import cardstore  # noqa: E402
 import hygiene  # noqa: E402
 import intakeapply  # noqa: E402
 
@@ -377,6 +380,155 @@ class MidwayTest(WriteCase):
             result = self.apply(Confirm())
         self.assertEqual(result["status"], "warnings")
         self.assertIn("phase: now", (self.cards / "A.md").read_text(encoding="utf-8"))
+
+
+class SessionTest(WriteCase):
+    """The apply holds the card store lock from the re-plan to the last card write (AC8)."""
+
+    def full_proposal(self) -> None:
+        self.seed()
+        self.propose(cards=[{"id": "A", "phase": "now", "prio": 3}], merges=[{"card": "B", "into": "A"}],
+                     closes=[{"card": "C", "evidence": EVIDENCE}])
+
+    def lock_is_free(self) -> bool:
+        descriptor = os.open(self.cards / ".lock", os.O_RDWR)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(descriptor)
+        return True
+
+    def run_apply(self) -> dict:
+        outcome: list[dict] = []
+        worker = threading.Thread(target=lambda: outcome.append(self.apply(Confirm())), daemon=True)
+        worker.start()
+        worker.join(20)
+        self.assertFalse(worker.is_alive(), "apply did not finish: lock deadlock")
+        return outcome[0]
+
+    def test_apply_holds_store_lock_from_replan_to_last_write(self):
+        self.add("A", title="Alpha", phase="later", body="  - 2026-01-01 first note\n")
+        self.add("B", title="Beta")
+        self.add("C", title="Gamma", body=f"Work: {EVIDENCE}\n")
+        self.propose(cards=[{"id": "A", "phase": "now"}], merges=[{"card": "B", "into": "A"}],
+                     closes=[{"card": "C", "evidence": EVIDENCE}])
+        probes: list[tuple[str, bool]] = []
+        real_plan = intakeapply.plan
+        plan_calls: list[int] = []
+
+        def plan(*args, **kwargs):
+            plan_calls.append(1)
+            if len(plan_calls) == 3:  # dry run, `run`'s plan, then the re-plan inside the apply
+                probes.append(("replan", self.lock_is_free()))
+            return real_plan(*args, **kwargs)
+
+        def probed(owner, name):
+            real = getattr(owner, name)
+
+            def wrapper(*args, **kwargs):
+                probes.append((name, self.lock_is_free()))
+                result = real(*args, **kwargs)
+                probes.append((name + " after", self.lock_is_free()))
+                return result
+            return wrapper
+
+        with mock.patch.object(intakeapply, "plan", plan), \
+                mock.patch.object(board, "set_field", probed(board, "set_field")), \
+                mock.patch.object(board, "note", probed(board, "note")), \
+                mock.patch.object(board, "close", probed(board, "close")), \
+                mock.patch.object(boardview, "regenerate", probed(boardview, "regenerate")):
+            result = self.run_apply()
+        self.assertEqual(result["status"], "success", result["summary"])
+        names = {name.split(" ")[0] for name, _ in probes}
+        self.assertEqual(names, {"replan", "set_field", "note", "close", "regenerate"})
+        self.assertEqual([name for name, free in probes if free], [])
+        self.assertTrue(self.lock_is_free())
+        self.assertEqual(len(self.events()), 1)
+
+    def test_concurrent_card_write_waits_for_apply(self):
+        self.full_proposal()
+        updater_done = threading.Event()
+        started: list[threading.Thread] = []
+        real_set = board.set_field
+        errors: list[BaseException] = []
+
+        def update_d() -> None:
+            try:
+                cardstore.CardStore(self.cards).update("D", lambda text: cardstore.append_note(text, "late", "2026-01-01"))
+            except BaseException as exc:  # reported by the assertion below
+                errors.append(exc)
+            finally:
+                updater_done.set()
+
+        alive_while_apply: list[bool] = []
+
+        def set_field(*args, **kwargs):
+            result = real_set(*args, **kwargs)
+            if not started:
+                thread = threading.Thread(target=update_d, daemon=True)
+                started.append(thread)
+                thread.start()
+                thread.join(0.3)
+                alive_while_apply.append(thread.is_alive())
+            return result
+
+        with mock.patch.object(board, "set_field", set_field):
+            result = self.run_apply()
+        self.assertEqual(alive_while_apply, [True])
+        self.assertTrue(updater_done.wait(20), "the concurrent writer never got the lock")
+        self.assertEqual(errors, [])
+        self.assertEqual(result["status"], "success", result["summary"])
+        self.assertIn("late", (self.cards / "D.md").read_text(encoding="utf-8"))
+        self.assertIn("phase: now", (self.cards / "A.md").read_text(encoding="utf-8"))
+        self.assertEqual(len(self.events()), 1)
+
+    def test_unsafe_store_lock_refuses_apply_with_envelope(self):
+        self.full_proposal()
+        digest = self.dry()["data"]["digest"]
+        (self.cards / ".lock").write_text("not an empty lock file", encoding="utf-8")
+        before = snapshot(self.state)
+        result = intakeapply.run(self.state, self.path, PHASES, approve=digest, confirm=Confirm())
+        self.assertEqual(result["status"], "needs_human")
+        self.assertIn("card store is in an unsafe state, nothing was written", result["summary"])
+        self.assertEqual(snapshot(self.state), before)
+        self.assertEqual(self.events(), [])
+
+    def test_card_error_after_a_write_is_not_the_unsafe_store_envelope(self):
+        self.seed()
+        self.propose(cards=[{"id": "A", "phase": "now"}])
+        real_update = cardstore.CardStore.update
+        calls: list[str] = []
+
+        def update(store, card_id, change):
+            calls.append(card_id)
+            if len(calls) == 2:
+                raise cardstore.CardError("boom after the first write")
+            return real_update(store, card_id, change)
+
+        with mock.patch.object(cardstore.CardStore, "update", update):
+            result = self.run_apply()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["status"], "needs_human")
+        self.assertTrue(result["summary"].startswith("intake apply stopped half-way at"), result["summary"])
+        self.assertNotIn("nothing was written", result["summary"])
+        self.assertNotIn("card store is in an unsafe state, nothing was written", result["summary"])
+        self.assertEqual(result["data"]["outcome"], "partial")
+        text = (self.cards / "A.md").read_text(encoding="utf-8")
+        self.assertIn("phase: now", text)
+        self.assertNotIn("classified:", text)
+        events = self.events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual((events[0]["mode"], events[0]["outcome"]), ("intake_apply", "partial"))
+
+    def test_apply_session_runs_under_timeout_with_merges(self):
+        self.full_proposal()
+        result = self.run_apply()
+        self.assertEqual(result["status"], "success", result["summary"])
+        self.assertEqual(result["data"]["applied"]["closed"], ["B", "C"])
+        self.assertTrue((self.cards / "archive" / "B.md").exists())
+        self.assertTrue((self.cards / "archive" / "C.md").exists())
 
 
 class ProbeTest(unittest.TestCase):

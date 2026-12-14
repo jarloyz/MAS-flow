@@ -9,7 +9,6 @@ or a column. This module never imports `boardmigrate`.
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import logging
 import os
@@ -18,6 +17,7 @@ from pathlib import Path
 
 import boardrender
 import hygiene
+import state
 from cardstore import CardError, CardStore
 
 LOG = logging.getLogger("masflow.boardview")
@@ -121,8 +121,19 @@ def _read_board(path: Path) -> str | None:
         raise CardError(f"cannot read {path}: {exc}") from exc
 
 
-def write_view(state_dir: Path, text: str) -> Path:
-    """Atomic replace of `board.md`; on failure the old file is intact and no temporary is left."""
+UNCHECKED = object()
+
+
+class ViewChangedError(ValueError):
+    """`board.md` changed between the read and the replace."""
+
+
+def write_view(state_dir: Path, text: str, expected_current: str | None | object = UNCHECKED) -> Path:
+    """Atomic replace of `board.md`; on failure the old file is intact and no temporary is left.
+
+    With `expected_current` (None: the file must still be absent) the file is re-read right before the replace and
+    `ViewChangedError` is raised when it differs; the default `UNCHECKED` replaces without that check.
+    """
     path = Path(state_dir) / BOARD_NAME
     try:
         info = os.lstat(path)
@@ -130,39 +141,32 @@ def write_view(state_dir: Path, text: str) -> Path:
         info = None
     if info is not None and not stat.S_ISREG(info.st_mode):
         raise CardError(f"{path} must be a regular file (not a symlink)")
-    temporary = path.with_name(path.name + ".tmp")
-    try:
-        leftover = os.lstat(temporary)
-    except FileNotFoundError:
-        leftover = None
-    if leftover is not None:
-        if not (stat.S_ISREG(leftover.st_mode) or stat.S_ISLNK(leftover.st_mode)):
-            raise CardError(f"{temporary} is in the way and is not a file")
-        os.unlink(temporary)
-    try:
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(text.encode("utf-8"))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temporary)
-        raise
+
+    def unchanged() -> None:
+        if _read_board(path) != expected_current:
+            LOG.warning("board view not replaced: %s changed while it was written", BOARD_NAME)
+            raise ViewChangedError(f"{BOARD_NAME} changed while the view was written; it was left as edited, "
+                                   "repair with `board render --view`")
+
+    state.write_atomic(path, text, check=None if expected_current is UNCHECKED else unchanged)
     LOG.info("board view written to %s", path)
     return path
 
 
-def regenerate(state_dir: Path, before: str | None) -> dict:
+def regenerate(state_dir: Path, before: str | None, store: CardStore | None = None) -> dict:
     """Rewrite `board.md` from the cards under the card lock; refuse when it holds hand-added text.
 
     `before` is the view as it was rendered before the command: a `board.md` equal to it is clean. Any other content
-    is written over only when every line of it is still carried by the new render.
+    is written over only when every line of it is still carried by the new render. `store` is the card store of
+    `<state>/cards` when the caller already holds it; the replace is refused when `board.md` changed since it was read.
     """
     if not is_active(state_dir):
         raise ValueError(f"{state_dir} has no cards/{boardrender.VIEW_NAME}: the board view is not generated")
-    with CardStore(_cards_dir(state_dir)).locked():
+    if store is None:
+        store = CardStore(_cards_dir(state_dir))
+    elif Path(store.root) != _cards_dir(state_dir):
+        raise ValueError(f"the card store {store.root} is not {_cards_dir(state_dir)}")
+    with store.locked():
         path = Path(state_dir) / BOARD_NAME
         current = _read_board(path)
         rendered = expected(state_dir)
@@ -174,7 +178,7 @@ def regenerate(state_dir: Path, before: str | None) -> dict:
                                  + " | ".join(line.strip()[:80] for line in dirty[:5]))
         if current == rendered:
             return {"path": str(path), "changed": False}
-        write_view(state_dir, rendered)
+        write_view(state_dir, rendered, expected_current=current)
     return {"path": str(path), "changed": True}
 
 

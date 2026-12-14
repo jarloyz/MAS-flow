@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import stat
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -173,22 +174,94 @@ def set_slice_row(text: str, slice_id: str, updates: dict) -> tuple[str, bool]:
 
 # --------------------------------------------------------------------------- safe writes
 
+class UnsafeFileError(OSError):
+    """A state file (lock, temporary) is a link, a directory, a FIFO or otherwise not what the writer may touch."""
+
+
+_SAFE_OPEN = os.O_CLOEXEC | os.O_NOCTTY
+_REFUSED_ERRNOS = (errno.ELOOP, errno.EISDIR, errno.ENXIO)
+
+
 @contextlib.contextmanager
-def locked(state_dir: Path):
-    """Serialize read-modify-write of the handoff: results of parallel gates are logged at the same time."""
+def locked(state_dir: Path) -> Iterator[tuple[int, int]]:
+    """Serialize read-modify-write of the handoff: results of parallel gates are logged at the same time.
+
+    The lock file is opened without following links and never truncated; a link, a directory, a FIFO, a file with
+    content or a hard-linked file raises UnsafeFileError. Yields the `(st_dev, st_ino)` of the lock descriptor.
+    """
     state_dir.mkdir(parents=True, exist_ok=True)
-    with (state_dir / ".lock").open("w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+    path = state_dir / ".lock"
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | _SAFE_OPEN
+    try:
+        descriptor = os.open(path, flags, 0o644)
+    except OSError as exc:
+        if exc.errno in _REFUSED_ERRNOS:
+            raise UnsafeFileError(f"{path} is a link, a directory or a FIFO ({exc.strerror})") from exc
+        raise
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != 0:
+            raise UnsafeFileError(f"{path} is not an empty, unlinked regular file")
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
         try:
-            yield
+            yield (info.st_dev, info.st_ino)
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
 
 
-def write_atomic(path: Path, text: str) -> None:
+def unlink_if_same(path: Path, identity: tuple[int, int]) -> bool:
+    """Remove `path` only when it is a regular file or a symlink whose own lstat `(st_dev, st_ino)` is `identity`.
+
+    A symlink is removed as a link, never its target. Missing, another type or another inode: False and nothing
+    removed. OSError propagates. A residual window remains between the lstat and the unlink.
+    """
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)) or (info.st_dev, info.st_ino) != identity:
+        return False
+    Path(path).unlink()
+    return True
+
+
+def _open_temporary(temporary: Path) -> int:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _SAFE_OPEN
+    for attempt in (1, 2):
+        try:
+            return os.open(temporary, flags, 0o644)
+        except FileExistsError as exc:
+            if attempt == 2:
+                raise UnsafeFileError(f"{temporary} keeps reappearing") from exc
+            try:
+                info = os.lstat(temporary)
+            except FileNotFoundError:
+                continue
+            removable = (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)) and info.st_nlink == 1
+            if not removable or not unlink_if_same(temporary, (info.st_dev, info.st_ino)):
+                raise UnsafeFileError(f"{temporary} is not a removable leftover") from exc
+    raise UnsafeFileError(f"{temporary} cannot be created")  # pragma: no cover
+
+
+def write_atomic(path: Path, text: str, check: Callable[[], None] | None = None) -> None:
+    """Write `text` to `<path>.tmp` (exclusive, no links) and rename it over `path`; `check` runs before the rename."""
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    descriptor = _open_temporary(temporary)
+    info = os.fstat(descriptor)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if check is not None:
+            check()
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            unlink_if_same(temporary, (info.st_dev, info.st_ino))
+        raise
 
 
 # --------------------------------------------------------------------------- events
@@ -201,25 +274,31 @@ def check_event_log(state_dir: Path) -> None:
     """Refuse an events.jsonl that is not a regular file. Missing is fine; creates nothing."""
     path = state_dir / "events.jsonl"
     try:
-        mode = path.lstat().st_mode
+        info = path.lstat()
     except FileNotFoundError:
         return
-    if not stat.S_ISREG(mode):
+    if not stat.S_ISREG(info.st_mode):
         raise EventLogError(f"{path} is not a regular file")
+    if info.st_nlink > 1:
+        raise EventLogError(f"{path} is hard-linked")
 
 
 def _append_line(state_dir: Path, line: str) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_dir / "events.jsonl"
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+                             | _SAFE_OPEN, 0o644)
     except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise EventLogError(f"{path} is a symbolic link") from exc
+        if exc.errno in _REFUSED_ERRNOS:
+            raise EventLogError(f"{path} is a link, a directory or a FIFO without a reader") from exc
         raise
     with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
             raise EventLogError(f"{path} is not a regular file")
+        if info.st_nlink != 1:
+            raise EventLogError(f"{path} is hard-linked")
         handle.write(line)
 
 
@@ -232,10 +311,34 @@ def append_ascii_event(state_dir: Path, event: dict) -> None:
     _append_line(state_dir, json.dumps(event, ensure_ascii=True) + "\n")
 
 
-def read_events(state_dir: Path) -> list[dict]:
+def _open_event_log(state_dir: Path) -> int | None:
+    """Open events.jsonl read-only without following a link or blocking on a FIFO; None when it is missing.
+
+    A link, a directory or a non-regular file raises EventLogError. Creates, locks and waits for nothing.
+    """
     path = state_dir / "events.jsonl"
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | _SAFE_OPEN)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in _REFUSED_ERRNOS:
+            raise EventLogError(f"{path} is a link, a directory or a FIFO without a writer") from exc
+        raise
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise EventLogError(f"{path} is not a regular file")
+    return descriptor
+
+
+def read_events(state_dir: Path) -> list[dict]:
+    descriptor = _open_event_log(state_dir)
+    if descriptor is None:
+        return []
+    with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+        text = handle.read()
     events = []
-    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+    for line in text.splitlines():
         try:
             events.append(json.loads(line))
         except json.JSONDecodeError:
@@ -248,17 +351,17 @@ def read_events_tail(state_dir: Path, max_bytes: int) -> tuple[list[dict], bool]
 
     Same line splitting as `read_events`. When the file is truncated, everything through the first newline of the
     window is dropped at byte level, so a cut line (or a line that starts exactly at the window start) never
-    reaches the parser. OSError and UnicodeDecodeError propagate; a missing file is `([], False)`.
+    reaches the parser. OSError and UnicodeDecodeError propagate (EventLogError for a non-regular file); a
+    missing file is `([], False)`.
     """
-    path = state_dir / "events.jsonl"
-    try:
-        with path.open("rb") as handle:
-            size = handle.seek(0, os.SEEK_END)
-            truncated = size > max_bytes
-            handle.seek(max(size - max_bytes, 0))
-            raw = handle.read(max_bytes)
-    except FileNotFoundError:
+    descriptor = _open_event_log(state_dir)
+    if descriptor is None:
         return [], False
+    with os.fdopen(descriptor, "rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        truncated = size > max_bytes
+        handle.seek(max(size - max_bytes, 0))
+        raw = handle.read(max_bytes)
     if truncated:
         newline = raw.find(b"\n")
         raw = b"" if newline < 0 else raw[newline + 1:]

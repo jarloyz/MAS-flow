@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import boardview  # noqa: E402
 import hygiene  # noqa: E402
-from cardstore import CardError  # noqa: E402
+from cardstore import CardError, CardStore  # noqa: E402
 from tests.test_pipeline import CliCase  # noqa: E402
 
 PREAMBLE = ["# Board"]
@@ -193,6 +193,67 @@ class BoardViewTest(CliCase):
         self.assertEqual(result["status"], "warnings")
         self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
         self.assertTrue(self.board.is_symlink())
+
+    def test_hand_edit_during_regenerate_is_kept_and_warns(self):
+        self.activate()
+        self.envelope("add", "S", "--title", "Story")
+        real = boardview._read_board
+        calls: list[int] = []
+
+        def racing(path):
+            text = real(path)
+            calls.append(1)
+            if len(calls) == 1:
+                with Path(path).open("a", encoding="utf-8") as handle:
+                    handle.write("hand edit in the window\n")
+            return text
+
+        with mock.patch.object(boardview, "_read_board", side_effect=racing):
+            result = self.envelope("note", "S", "more")
+        self.assertGreaterEqual(len(calls), 2, "the replace check never re-read board.md")
+        self.assertEqual(result["status"], "warnings")
+        self.assertIn("view not regenerated", result["summary"])
+        self.assertIn("board render --view", result["summary"])
+        edited = self.board.read_text(encoding="utf-8")
+        self.assertTrue(edited.endswith("hand edit in the window\n"))
+        self.assertNotIn("more", edited)
+        notes = self.envelope("query", "--notes")["data"]["cards"]
+        self.assertTrue(any(card["id"] == "S" and "more" in json.dumps(card) for card in notes), notes)
+        found, causes = self.collect(edited)
+        self.assertEqual(causes, [])
+        views = [item for item in found[hygiene.TEXT_LOSS_RULE] if item.id.startswith("board.md#view-")]
+        self.assertEqual(len(views), 1)
+        self.assertFalse((self.state / "board.md.tmp").exists())
+
+    def test_write_view_expected_absent_refuses_new_file(self):
+        self.activate()
+        kept = self.board.read_bytes()
+        with self.assertRaises(boardview.ViewChangedError):
+            boardview.write_view(self.state, "new text\n", expected_current=None)
+        self.assertEqual(self.board.read_bytes(), kept)
+        self.assertFalse((self.state / "board.md.tmp").exists())
+
+    def test_write_view_matching_expected_replaces(self):
+        self.activate()
+        current = self.board.read_text(encoding="utf-8")
+        boardview.write_view(self.state, "new text\n", expected_current=current)
+        self.assertEqual(self.board.read_text(encoding="utf-8"), "new text\n")
+        self.assertFalse((self.state / "board.md.tmp").exists())
+
+    def test_regenerate_given_store_and_wrong_root(self):
+        self.activate()
+        self.envelope("add", "S", "--title", "Story")
+        self.board.write_text("", encoding="utf-8")
+        result = boardview.regenerate(self.state, None, store=CardStore(self.state / "cards"))
+        self.assertTrue(result["changed"])
+        self.assert_view_current()
+        other = self.root / "elsewhere"
+        other.mkdir()
+        self.board.write_text("", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            boardview.regenerate(self.state, None, store=CardStore(other))
+        self.assertEqual(self.board.read_text(encoding="utf-8"), "")
+        self.assertEqual(list(other.iterdir()), [])
 
     def collect(self, text: str):
         return hygiene.collect(self.state, {}, [], None, board_text=text, snapshot_required=False)

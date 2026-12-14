@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import multiprocessing
 import os
 import shutil
@@ -625,6 +626,243 @@ class CardstoreTest(unittest.TestCase):
         self.assertEqual(identity, (info.st_dev, info.st_ino))
         self.assertEqual(path.read_text(encoding="utf-8"), text)
         self.assertEqual([name for name in os.listdir(self.root) if name.endswith(".tmp")], [])
+
+    # identity-checked removals, lock pre-check, session ------------------------
+
+    def _swap(self, path: Path, outside: Path | None = None) -> None:
+        """Replace `path` by another entry (a new inode, created before the old one goes) holding other bytes."""
+        staging = path.with_name("staging.swap")
+        if outside is not None:
+            os.symlink(outside, staging)
+        else:
+            staging.write_bytes(b"swapped\n")
+        os.replace(staging, path)
+
+    def _swapping_unlink(self, match, outside: Path | None = None):
+        """Patch `state.unlink_if_same`: the first call on a path accepted by `match` swaps it, then delegates."""
+        real = state.unlink_if_same
+        seen: list[Path] = []
+
+        def wrapper(path: Path, identity: tuple[int, int]) -> bool:
+            if not seen and match(Path(path)):
+                seen.append(Path(path))
+                self._swap(Path(path), outside)
+            return real(path, identity)
+
+        return mock.patch.object(state, "unlink_if_same", wrapper), seen
+
+    def _probe_flock_blocked(self) -> bool:
+        descriptor = os.open(self.root / ".lock", os.O_RDWR)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(descriptor)
+        return False
+
+    def test_lock_with_content_or_hard_link_refused_before_locking(self) -> None:
+        store = self.make()
+        lock = self.root / ".lock"
+        outside = self.base / "outside-lock"
+        for name in ("content", "hard link"):
+            with self.subTest(name=name):
+                if name == "content":
+                    lock.write_bytes(b"data")
+                else:
+                    lock.write_bytes(b"")
+                    os.link(lock, outside)
+                before = lock.read_bytes()
+                with mock.patch.object(state, "locked", side_effect=AssertionError("locked")):
+                    with self.assertRaises(CardError):
+                        store.create("B-1", card_text("B-1"))
+                self.assertEqual(lock.read_bytes(), before)
+                self.assertEqual(outside.read_bytes() if outside.exists() else b"", b"")
+                self.assertFalse(store.live_path("B-1").exists())
+
+    def test_unsafe_lock_from_state_becomes_card_error(self) -> None:
+        store = self.make()
+        (self.root / ".lock").write_bytes(b"data")
+        with mock.patch.object(CardStore, "_check_tree", lambda self_: None):
+            with self.assertRaises(CardError):
+                store.create("B-1", card_text("B-1"))
+        self.assertFalse(store.live_path("B-1").exists())
+
+    def test_unsafe_error_raised_by_the_body_is_not_rewrapped(self) -> None:
+        store = self.make()
+        with self.assertRaises(state.UnsafeFileError):
+            with store.locked():
+                raise state.UnsafeFileError("from the body")
+
+    def test_write_leftover_tmp_swapped_is_kept_and_refused(self) -> None:
+        for name in ("file", "symlink"):
+            with self.subTest(name=name):
+                store = self.make_three() if name == "file" else self.make("A-1")
+                outside = self.base / f"outside-{name}"
+                outside.write_bytes(b"precious\n")
+                leftover = self.root / "A-1.md.tmp"
+                leftover.write_bytes(b"old leftover")
+                before = store.live_path("A-1").read_bytes()
+                patch, seen = self._swapping_unlink(lambda path: path == leftover,
+                                                    outside if name == "symlink" else None)
+                with patch:
+                    with self.assertRaises(CardError):
+                        store.update("A-1", lambda t: cardstore.append_note(t, "n", "d"))
+                self.assertEqual(seen, [leftover])
+                self.assertEqual(os.path.islink(leftover), name == "symlink")
+                if name == "file":
+                    self.assertEqual(leftover.read_bytes(), b"swapped\n")
+                self.assertEqual(outside.read_bytes(), b"precious\n")
+                self.assertEqual(store.live_path("A-1").read_bytes(), before)
+                shutil.rmtree(self.root)
+
+    def test_create_new_leftover_tmp_swapped_is_kept_and_refused(self) -> None:
+        for name in ("file", "symlink"):
+            with self.subTest(name=name):
+                store = self.make()
+                outside = self.base / f"outside-{name}"
+                outside.write_bytes(b"precious\n")
+                path = store.live_path("N-1")
+                leftover = path.with_name("N-1.md.tmp")
+                leftover.write_bytes(b"old leftover")
+                patch, seen = self._swapping_unlink(
+                    lambda candidate: candidate == leftover and os.lstat(candidate).st_size == len(b"old leftover"),
+                    outside if name == "symlink" else None)
+                with patch, store.locked():
+                    with self.assertRaises(CardError):
+                        store.create_new(path, card_text("N-1"))
+                self.assertEqual(seen, [leftover])
+                self.assertEqual(os.path.islink(leftover), name == "symlink")
+                if name == "file":
+                    self.assertEqual(leftover.read_bytes(), b"swapped\n")
+                self.assertEqual(outside.read_bytes(), b"precious\n")
+                self.assertFalse(path.exists())
+                shutil.rmtree(self.root)
+
+    def test_create_new_swapped_tmp_after_link_is_refused_and_cleaned_by_identity(self) -> None:
+        store = self.make()
+        path = store.live_path("N-1")
+        temporary = path.with_name("N-1.md.tmp")
+        patch, seen = self._swapping_unlink(lambda candidate: candidate == temporary)
+        with patch, store.locked():
+            with self.assertRaises(CardError):
+                store.create_new(path, card_text("N-1"))
+        self.assertEqual(seen, [temporary])
+        self.assertEqual(temporary.read_bytes(), b"swapped\n")
+        self.assertFalse(path.exists())
+
+    def test_archive_many_rollback_keeps_swapped_copy(self) -> None:
+        store = self.make_three()
+        live = {cid: store.live_path(cid).read_bytes() for cid in ("A-1", "A-2")}
+        first = store.archive_path("A-1")
+        with self._fail_check_after_writes(2), self._after_writes(2, lambda: self._swap(first)):
+            with self.assertRaises(CardError):
+                store.archive_many([("A-1", self.done), ("A-2", self.done)])
+        self.assertEqual(first.read_bytes(), b"swapped\n")
+        self.assertFalse(store.archive_path("A-2").exists())
+        for cid, data in live.items():
+            self.assertEqual(store.live_path(cid).read_bytes(), data)
+
+    def test_archive_many_swapped_live_card_kept_and_refused(self) -> None:
+        store = self.make_three()
+        live = store.live_path("A-1")
+        patch, seen = self._swapping_unlink(lambda path: path == live)
+        with patch:
+            with self.assertRaises(CardError):
+                store.archive_many([("A-1", self.done), ("A-2", self.done)])
+        self.assertEqual(seen, [live])
+        self.assertEqual(live.read_bytes(), b"swapped\n")
+        self.assertTrue(store.archive_path("A-1").is_file())
+        self.assertTrue(store.live_path("A-2").is_file())  # no further unlinks after the refusal
+        with self.assertRaises(CardError):
+            store.find("A-1")
+
+    def test_archive_many_non_regular_copy_rolls_back(self) -> None:
+        store = self.make_three()
+        live = {cid: store.live_path(cid).read_bytes() for cid in ("A-1", "A-2")}
+        first = store.archive_path("A-1")
+
+        def to_directory() -> None:
+            os.unlink(first)
+            first.mkdir()
+
+        with self._after_writes(1, to_directory):
+            with self.assertRaises(CardError):
+                store.archive_many([("A-1", self.done), ("A-2", self.done)])
+        self.assertTrue(first.is_dir())
+        self.assertFalse(store.archive_path("A-2").exists())
+        for cid, data in live.items():
+            self.assertEqual(store.live_path(cid).read_bytes(), data)
+
+    def test_session_nests_locked_and_holds_flock(self) -> None:
+        store = self.make()
+        self.assertFalse(self._probe_flock_blocked())
+        with store.session():
+            store.update("A-1", lambda t: cardstore.append_note(t, "n", "d"))
+            self.assertTrue(self._probe_flock_blocked())
+            store.archive("A-1", self.done)
+            self.assertTrue(self._probe_flock_blocked())
+        self.assertFalse(self._probe_flock_blocked())
+        self.assertTrue(store.archive_path("A-1").is_file())
+
+    def test_session_lock_file_replaced_refused(self) -> None:
+        store = self.make()
+        before = store.live_path("A-1").read_bytes()
+        lock = self.root / ".lock"
+        with self.assertRaises(CardError):
+            with store.session():
+                staging = self.root / "staging.swap"
+                staging.write_bytes(b"")
+                os.replace(staging, lock)
+                store.update("A-1", lambda t: cardstore.append_note(t, "n", "d"))
+        self.assertEqual(store.live_path("A-1").read_bytes(), before)
+
+    def test_session_nested_locked_rechecks_the_tree(self) -> None:
+        store = self.make()
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        with store.session():
+            os.symlink(elsewhere, store.archive_dir)
+            with self.assertRaises(CardError):
+                with store.locked():
+                    self.fail("the nested lock must be refused")
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_session_lock_file_removed_refused(self) -> None:
+        store = self.make()
+        before = store.live_path("A-1").read_bytes()
+        with self.assertRaises(CardError):
+            with store.session():
+                os.unlink(self.root / ".lock")
+                store.update("A-1", lambda t: cardstore.append_note(t, "n", "d"))
+        self.assertEqual(store.live_path("A-1").read_bytes(), before)
+
+    def test_nested_locked_outside_session_still_refused(self) -> None:
+        store = self.make()
+        with store.locked():
+            with self.assertRaises(CardError):
+                with store.locked():
+                    pass
+            with self.assertRaises(CardError):
+                with store.session():
+                    pass
+        with store.session():
+            with self.assertRaises(CardError):
+                with store.session():
+                    pass
+            store.update("A-1", lambda t: cardstore.append_note(t, "n", "d"))
+
+    def test_session_releases_on_exception(self) -> None:
+        store = self.make()
+        with self.assertRaises(RuntimeError):
+            with store.session():
+                raise RuntimeError("boom")
+        self.assertFalse(self._probe_flock_blocked())
+        with store.locked():
+            with self.assertRaises(CardError):
+                with store.locked():
+                    pass
+        store.update("A-1", lambda t: cardstore.append_note(t, "n", "d"))
 
     def test_classifier_doc_uses_status_flag(self) -> None:
         doc = Path(cardstore.__file__).resolve().parents[1] / "docs" / "classifier.md"
