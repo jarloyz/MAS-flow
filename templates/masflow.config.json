@@ -119,7 +119,9 @@
         "Edit(/{workspace}/.masflow/.gitignore)",
         "Write(/{workspace}/.masflow/.gitignore)",
         "Edit(/{workspace}/.masflow/classify-proposal.json)",
-        "Write(/{workspace}/.masflow/classify-proposal.json)"
+        "Write(/{workspace}/.masflow/classify-proposal.json)",
+        "Edit(/{workspace}/.masflow/lessons_archive.md)",
+        "Write(/{workspace}/.masflow/lessons_archive.md)"
       ]
     }
   }

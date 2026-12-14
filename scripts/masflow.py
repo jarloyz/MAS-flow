@@ -794,6 +794,15 @@ def cmd_check(ws: Workspace) -> None:
     if meta.get("next_agent") and meta["next_agent"] not in agents and str(meta["next_agent"]).lower() not in ("human", "masflow"):
         problems.append(f"handoff.md next_agent '{meta['next_agent']}' is not a known agent")
     problems += state.budget_problems(ws.state_dir, ws.config)
+    budget_lines: list[str] = []
+    budget_warnings: list[str] = []
+    try:
+        import statebudget
+        budget_report = statebudget.check(ws.state_dir, ws.config)
+        budget_lines, budget_warnings = budget_report["lines"], budget_report["warnings"]
+        problems += budget_report["problems"]
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        problems.append(f"config.state_budgets: cannot be validated, statebudget import failed: {exc}")
     problems += planlane.config_problems(ws.config)
     if "phases" in ws.config:
         try:
@@ -808,11 +817,25 @@ def cmd_check(ws: Workspace) -> None:
         print(f"masflow check: {len(drift)} map entries point to missing paths (run `/masflow map` to refresh):")
         print("\n".join(f"  ~ {d}" for d in drift[:25]) + ("\n  ..." if len(drift) > 25 else ""))
 
+    if budget_lines:
+        print("state-file budgets:")
+        print("\n".join(f"  {line}" for line in budget_lines))
+
     if problems:
         print("masflow check: problems found")
         print("\n".join(f"  - {p}" for p in problems))
         sys.exit(1)
+    if budget_warnings:
+        print(f"masflow check: warnings — {len(budget_warnings)} state files over budget")
+        print("\n".join(f"  ~ {w}" for w in budget_warnings))
+        sys.exit(EXIT_CODES["warnings"])
     print(f"masflow check: OK ({len(agents)} agents, {len(ws.config.get('projects', []))} projects)")
+
+
+def cmd_lessons_rotate(ws: Workspace, args: argparse.Namespace) -> None:
+    import lessonsrotate
+    result = lessonsrotate.rotate(ws.state_dir, apply=args.apply)
+    emit(result)
 
 
 def cmd_related_tests(ws: Workspace, args: argparse.Namespace) -> None:
@@ -1773,6 +1796,8 @@ def main() -> None:
                                    allow_abbrev=False)
     intake_parser.add_argument("--apply", type=Path, metavar="PROPOSAL", help="dry run of a classifier proposal file")
     intake_parser.add_argument("--approve", metavar="DIGEST", help="with --apply: write the plan after Human confirmation")
+    sub.add_parser("lessons-rotate", help="move Escapes and Log entries of lessons.md to lessons_archive.md (dry run unless --apply)",
+                   allow_abbrev=False).add_argument("--apply", action="store_true", help="write the rotation (default: dry run)")
     sub.add_parser("proposal", help="store a classifier proposal piped on stdin as .masflow/classify-proposal.json")
     try:
         _load_boardcli().register(sub)
@@ -1790,7 +1815,8 @@ def main() -> None:
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
                  "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal,
                  "plan-check": cmd_plan_check, "plan-promote": cmd_plan_promote, "board": cmd_board,
-                 "intake": cmd_intake, "proposal": cmd_proposal}
+                 "intake": cmd_intake, "proposal": cmd_proposal,
+                 "lessons-rotate": cmd_lessons_rotate}
     try:
         if args.command in with_args:
             with_args[args.command](ws, args)
