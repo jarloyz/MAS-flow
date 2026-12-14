@@ -175,5 +175,44 @@ class EvidenceRulesTest(unittest.TestCase):
         self.assertIn("term payments", self.trigger_violations(plain), "unparenthesised enumeration")
 
 
+SPEC_CONTRACT = ("slice spec", "contract", "refusals", "invariants", "each AC")
+SPEC_NO_CODE = ("no implementation code", "step-by-step prose")
+PLAN_BUDGET_KB = 40
+PLAN_BUDGET = ("§3", "all slice specs", f"{PLAN_BUDGET_KB} KB")
+PLAN_BUDGET_CAP_KB = 48
+
+
+class SpecShapeAndPlanBudgetTest(unittest.TestCase):
+    """METHOD-5: the architect spec shape and the total plan budget are pinned in the rendered prompt."""
+
+    @classmethod
+    def setUpClass(cls):
+        ws = workspace([], ["claude-code"])
+        agents = masflow.resolve_agents(ws)
+        values = masflow.placeholder_values(ws, agents)
+        adapter = masflow.CLAUDE_AGENT_ADAPTER.format(shell="")
+        cls.architect = masflow.full_prompt(agents["architect"], values, adapter)
+
+    def assertPinned(self, text: str, needles: tuple[str, ...], label: str) -> None:
+        hits = find(text, needles)
+        self.assertEqual(len(hits), 1, f"{label}: {needles}")
+        self.assertEqual(find(text.replace(hits[0], ""), needles), [], f"{label}: deletion proof")
+
+    def test_ac1_spec_is_a_contract_with_ac_to_test_list(self):
+        self.assertPinned(self.architect, SPEC_CONTRACT, "contract sentence")
+
+    def test_ac1_spec_holds_no_code_and_no_step_by_step_prose(self):
+        self.assertPinned(self.architect, SPEC_NO_CODE, "no-code sentence")
+
+    def test_ac2_total_plan_budget_is_stated_in_literal_kb(self):
+        self.assertLessEqual(PLAN_BUDGET_KB, PLAN_BUDGET_CAP_KB)
+        self.assertPinned(self.architect, PLAN_BUDGET, "total plan budget")
+
+    def test_ac4_deleting_each_sentence_fails_its_pin(self):
+        for needles in (SPEC_CONTRACT, SPEC_NO_CODE, PLAN_BUDGET):
+            hit = find(self.architect, needles)[0]
+            self.assertEqual(find(self.architect.replace(hit, ""), needles), [], needles)
+
+
 if __name__ == "__main__":
     unittest.main()

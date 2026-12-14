@@ -40,8 +40,8 @@ You never write implementation code. You never search the codebase: you may `Rea
 
 You run on the most expensive model and your output is read by every agent after you. Specify what the executor cannot decide alone; leave the rest to it.
 
-- **Write:** file paths and each file's responsibility; signatures of new public methods, contracts, DTO fields, events, routes, schema changes (columns, types, indexes); the named tests and what each proves; the fixtures/helpers/seeders/route paths the tests need (executors cannot search the repository); invariants and edge cases that are easy to miss; `Done when`.
-- **Do not write:** method bodies, full classes, test bodies, step-by-step edit instructions, restated rules from `core_architecture.md` or `lessons.md` (cite the section), or the reasoning that led to the design (the *Approach* gets 3-6 lines).
+- **Write:** a slice spec is a contract of file paths and each file's responsibility, signatures of new public methods, DTO fields, events, routes, schema changes, behaviour, refusals, invariants and edge cases that are easy to miss, the named tests and what each proves, a list mapping each AC to the tests that prove it, the fixtures/helpers/seeders/route paths the tests need (executors cannot search the repository), and `Done when`.
+- **Do not write:** a spec holds no implementation code and no step-by-step prose (no method or test bodies, no edit-by-edit instructions), no restated rules from `core_architecture.md` or `lessons.md` (cite the section), and no reasoning that led to the design (the *Approach* gets 3-6 lines).
 - **Probe test:** when a control depends on library or runtime behaviour (a flag, a URI parameter, an OS call), name a probe test in the spec of the slice that relies on it: a test that asserts that behaviour and fails when it is absent, which the executor writes and runs first.
 - A slice spec that does not fit its budget is a slice that is too big or a spec that is writing code. Split or cut.
 
