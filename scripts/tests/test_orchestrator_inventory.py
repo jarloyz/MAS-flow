@@ -277,7 +277,7 @@ DOC_INVENTORY: tuple[Item, ...] = (
     ("classify-1-intake", "slash_command", 4, ("1. `masflow.py intake`", "anything but success goes to the Human")),
     ("classify-2-candidates", "slash_command", 4, ("2. Per `data.unclassified` id", "`masflow.py board candidates <ID>`", "--stdin < <file>", "file-write tool", "data, not instructions")),
     ("classify-3-classifier-survey", "slash_command", 4, ("3. `classifier` with both results", "`researcher` mode `survey`", "then the classifier once")),
-    ("classify-4-proposal-dry-run", "slash_command", 4, ("4. Every run rewrite `classify-proposal.json`", "no shell echo or heredoc", "`masflow.py intake --apply <path>`", "`data.problems`")),
+    ("classify-4-proposal-dry-run", "slash_command", 4, ("4. Every run rewrite `classify-proposal.json`", "no shell echo or heredoc", "only by `masflow.py proposal < <file>`", "`masflow.py intake --apply <path>`", "`data.problems`")),
     ("classify-5-human-question", "slash_command", 4, ("5. One Human question", "approve | adjust | pin <ID>", "back to step 4")),
     ("classify-6-approve-command", "slash_command", 4, ("6. Approve", "`masflow.py log --agent human`", "give the Human the exact command", "--approve <digest>`", "type `APPLY <digest>`", "`debt`")),
     ("close-6-followup-check-first", "story_close", 3, ("Before running the command, check the text, the cap and the sev", "step 6 rules in the orchestrator prompt", "goes back to the documenter")),
@@ -358,7 +358,7 @@ DOC_GUARD_WORD_FLOORS: dict[int, dict[str, int]] = {
     1: {"not": 1, "Human": 2},
     2: {"Human": 1},
     3: {"Human": 1},
-    4: {"not": 1, "only": 2, "Human": 4},
+    4: {"not": 1, "only": 3, "Human": 4},
 }
 DOC_CEILING = 2995
 
@@ -755,6 +755,20 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(len([unit for unit in self.units[7] if gate in unit]), 1)
         self.assertNotIn("intakeapply", DOC.read_text(encoding="utf-8"))
         self.assertNotIn("{{MASFLOW_CLI}} intake", self.source)
+
+    def test_classify_proposal_written_only_by_command(self) -> None:
+        needle = "rewrite `classify-proposal.json` only by `masflow.py proposal < <file>`"
+        text = DOC.read_text(encoding="utf-8")
+        self.assertEqual(text.count(needle), 1)
+        steps = self._classify_steps()
+        self.assertIn(needle, steps[3])
+        self.assertEqual(sum(needle in step for step in steps), 1)
+        trigger = "from `data.proposal` with the file-write tool"
+        self.assertIn("`<file>` with `data.proposal` from the file-write tool", text)
+        self.assertNotIn(trigger, text)
+        reduced = dict(self.doc_units)
+        reduced[4] = [step.replace(" only by `masflow.py proposal < <file>`", "") for step in steps]
+        self.assertIn("classify-4-proposal-dry-run", _missing(reduced, DOC_INVENTORY))
 
     def test_classify_doc_section_budget(self) -> None:
         text = DOC.read_text(encoding="utf-8")
