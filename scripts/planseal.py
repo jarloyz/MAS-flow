@@ -404,6 +404,32 @@ def seal_problems(state_dir: Path, plan_id: str, projects: dict[str, Path], main
 
 # --------------------------------------------------------------------------- fingerprint
 
+def card_digest(state_dir: Path, card_id: str) -> str:
+    """The sha256 of the card `card_id`, or `"missing"` / `"unreadable"`. No lock, nothing is created.
+
+    Migrated board: the bytes of the card file. Unmigrated: the card's own block of `board.md` (its column and
+    lines), found by the one board parser, `hygiene.parse_board`. A migration changes the digest."""
+    import boardview
+    import hygiene
+    from cardstore import CardError, CardStore
+    try:
+        if boardview.is_active(state_dir):
+            path = CardStore(Path(state_dir) / boardview.CARDS_DIR).find(card_id)
+            if path is None:
+                return "missing"
+            return hashlib.sha256(_read_regular(path)).hexdigest()
+        text = _read_regular(Path(state_dir) / boardview.BOARD_NAME).decode("utf-8")
+        found = [card for card in hygiene.parse_board(text) if card_id in card.ids]
+    except (CardError, hygiene.HygieneError, UnicodeDecodeError, OSError):
+        return "unreadable"
+    if not found:
+        return "missing"
+    if len(found) > 1:
+        return "unreadable"
+    block = json.dumps([found[0].column, found[0].text.split("\n")], ensure_ascii=True)
+    return hashlib.sha256(block.encode("ascii")).hexdigest()
+
+
 def build_fingerprint(state_dir: Path, plan_id: str, projects: dict[str, Path], main: str, now: str,
                       snap: Snapshot | None = None) -> dict:
     """The fingerprint of a plan that passed `seal_problems`. Raises ValueError when the objects cannot be read."""
@@ -420,7 +446,10 @@ def build_fingerprint(state_dir: Path, plan_id: str, projects: dict[str, Path], 
                 raise ValueError(f"origin/{main} of {name} is not recorded locally")
             seal[name] = origin
         files = {key: _hash(projects, seal, key) for key in _all_keys(loaded)}
-        return {"version": 1, "plan": plan_id, "sealed_at": now,
+        card = card_digest(state_dir, plan_id)
+        if card in ("missing", "unreadable"):
+            raise ValueError(f"the card {plan_id} is {card}: the plan cannot be sealed without its card")
+        return {"version": 2, "plan": plan_id, "sealed_at": now, "card": card,
                 "planning_bases": {name: record["bases"][name] for name in used},
                 "bases": seal, "files": files, "slices": loaded, "plan_files": dict(shot.plan_files)}
 

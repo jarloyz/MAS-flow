@@ -14,7 +14,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import cardstore  # noqa: E402
 import masflow  # noqa: E402
+import plancheck  # noqa: E402
 import planlane  # noqa: E402
 import planseal  # noqa: E402
 import plansealed  # noqa: E402
@@ -119,8 +121,12 @@ class SealedPlanLoadTest(SealedPlanCase):
             return data["slices"]["1"]
 
         cases: list[tuple[str, Callable[[dict], None], str]] = [
-            ("bool version", lambda d: d.update(version=True), "version must be 1"),
-            ("version 2", lambda d: d.update(version=2), "version must be 1"),
+            ("bool version", lambda d: d.update(version=True), "version must be 2"),
+            ("version 3", lambda d: d.update(version=3), "version must be 2"),
+            ("card not a sha", lambda d: d.update(card="abc"), "card is not a sha256"),
+            ("card uppercase", lambda d: d.update(card="A" * 64), "card is not a sha256"),
+            ("card missing word", lambda d: d.update(card="missing"), "card is not a sha256"),
+            ("card not a string", lambda d: d.update(card=5), "card is not a sha256"),
             ("other plan", lambda d: d.update(plan="OTHER"), "fingerprint plan is"),
             ("naive sealed_at", lambda d: d.update(sealed_at="2026-01-01T00:00:00"), "sealed_at"),
             ("extra key", lambda d: d.update(extra=1), "keys must be exactly"),
@@ -154,6 +160,26 @@ class SealedPlanLoadTest(SealedPlanCase):
                 self.rewrite_fingerprint(edit(change))
                 sealed = self.load()
                 self.assertInvalid(needle, sealed)
+
+    def test_version_1_fingerprint_fails_closed_with_reason(self) -> None:
+        self.seal()
+        self.rewrite_fingerprint(edit(lambda d: (d.update(version=1), d.pop("card"))))
+        sealed = self.load()
+        self.assertEqual(["fingerprint version 1 was sealed before card digests: the card was never checked; "
+                          "re-seal with plan-seal"], sealed.invalid)
+        self.assertEqual([], sealed.changed)
+        self.assertEqual("error", plancheck.classify(sealed, self.projects, "main", state.now(), 14)["result"])
+        self.rewrite_fingerprint(edit(lambda d: d.update(version=1)))
+        self.assertEqual(1, len(self.load().invalid))
+        self.rewrite_fingerprint(edit(lambda d: d.update(version=True)))
+        self.assertNotIn("version 1 was sealed", " ".join(self.load().invalid))
+
+    def test_bad_card_value_is_schema_problem(self) -> None:
+        self.seal()
+        for value in ("", "g" * 64, "a" * 63, None, ["a" * 64]):
+            with self.subTest(repr(value)):
+                self.rewrite_fingerprint(edit(lambda d, value=value: d.update(card=value)))
+                self.assertInvalid("card is not a sha256", self.load())
 
     def test_file_keys_must_equal_reads_and_writes(self) -> None:
         self.seal()
@@ -266,7 +292,7 @@ class SealedPlanLoadTest(SealedPlanCase):
         with planseal.take_snapshot(self.state, PLAN) as snap, mock.patch.object(planseal.os, "open", recording):
             sealed = plansealed.load(self.state, PLAN, self.projects, events, snap)
         self.assertEqual([], sealed.invalid)
-        self.assertEqual([str(planlane.fingerprint_path(self.state, PLAN))], opened)
+        self.assertEqual([str(planlane.fingerprint_path(self.state, PLAN)), str(self.board)], opened)
 
     def test_hostile_text_is_echoed_short_and_ascii(self) -> None:
         self.seal()
@@ -290,6 +316,78 @@ class SealedPlanLoadTest(SealedPlanCase):
                     self.assertNotIn(HOSTILE, reason)
                 self.assertTrue(all(0x20 <= ord(char) < 0x7F for char in sealed.plan_id))
                 self.assertTrue(any(shown in reason for reason in sealed.invalid), sealed.invalid)
+
+
+class CardChangeTest(SealedPlanCase):
+    def note_on_board_md(self) -> None:
+        text = self.board.read_text(encoding="utf-8")
+        self.board.write_text(text.replace("the planned story · track: full\n",
+                                           "the planned story · track: full\n  - a note after the seal\n"),
+                              encoding="utf-8")
+
+    def assertCardChanged(self) -> plansealed.Sealed:
+        sealed = self.load()
+        self.assertEqual([], sealed.invalid)
+        self.assertEqual(["card"], sealed.changed)
+        verdict = plancheck.classify(sealed, self.projects, "main", state.now(), 14)
+        self.assertEqual("changed", verdict["result"])
+        self.assertEqual(["plan file card changed after the seal"], verdict["reasons"])
+        return sealed
+
+    def test_unchanged_card_stays_fresh(self) -> None:
+        self.seal()
+        sealed = self.load()
+        self.assertEqual(([], []), (sealed.invalid, sealed.changed))
+        self.assertEqual("fresh", plancheck.classify(sealed, self.projects, "main", state.now(), 14)["result"])
+
+    def test_card_note_after_seal_is_changed(self) -> None:
+        store = sealing.migrate(self)
+        self.seal()
+        self.assertEqual(([], []), (self.load().invalid, self.load().changed))
+        store.update(PLAN, lambda text: cardstore.append_note(text, "noted after the seal", "2026-01-02"))
+        self.assertCardChanged()
+
+    def test_migrated_unchanged_card_stays_fresh(self) -> None:
+        sealing.migrate(self)
+        self.seal()
+        sealed = self.load()
+        self.assertEqual(([], []), (sealed.invalid, sealed.changed))
+
+    def test_board_md_note_after_seal_is_changed(self) -> None:
+        self.seal()
+        self.note_on_board_md()
+        self.assertCardChanged()
+
+    def test_board_md_unchanged_stays_fresh(self) -> None:
+        self.seal()
+        self.board.write_text(self.board.read_text(encoding="utf-8").replace("another card", "another one"),
+                              encoding="utf-8")
+        sealed = self.load()
+        self.assertEqual(([], []), (sealed.invalid, sealed.changed))
+
+    def test_card_archived_or_removed_after_seal_is_changed(self) -> None:
+        store = sealing.migrate(self)
+        self.seal()
+        store.archive(PLAN, lambda text: cardstore.set_field(text, "status", "done"))
+        self.assertCardChanged()
+        store.archive_path(PLAN).unlink()
+        self.assertCardChanged()
+
+    def test_board_md_card_removed_after_seal_is_changed(self) -> None:
+        self.seal()
+        self.board.write_text(self.board.read_text(encoding="utf-8").replace(f"[{PLAN}]", "[ELSE-1]"),
+                              encoding="utf-8")
+        self.assertCardChanged()
+
+    def test_migration_after_seal_is_changed(self) -> None:
+        self.seal()
+        sealing.migrate(self)
+        self.assertCardChanged()
+
+    def test_malformed_board_md_after_seal_reports_card_changed(self) -> None:
+        self.seal()
+        self.board.write_text("# Board\n\n## Notes\n- [PLAN-1] x\n", encoding="utf-8")
+        self.assertCardChanged()
 
 
 class ContentOnlySealProblemsTest(SealedPlanCase):

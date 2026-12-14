@@ -23,9 +23,13 @@ import planbase  # noqa: E402
 import planlane  # noqa: E402
 import planseal  # noqa: E402
 import state  # noqa: E402
+import cardstore  # noqa: E402
+from cardstore import CardStore  # noqa: E402
 
 PLAN = "PLAN-1"
 SECTION_2 = "## 2. Research Pointers\n- pointer: src/a.py\n\n"
+BOARD = (f"# Board\n\n## Ready\n- [{PLAN}] the planned story · track: full\n- [OTHER-1] another card · track: full\n\n"
+         "## Done\n- [OLD-1] finished\n")
 SECTION_5 = "## 5. Open Issues\n### Threat-model required controls\n- RC1 verdicts bound to digests\n"
 
 
@@ -76,6 +80,8 @@ class SealCase(unittest.TestCase):
         self.config = {"state_dir": "state", "projects": [{"name": "app", "path": str(self.repo)}]}
         self.ws = masflow.Workspace(self.root, self.config)
         self.handoff = planlane.prepared_handoff(self.state, PLAN)
+        self.board = self.state / "board.md"
+        self.board.write_text(BOARD, encoding="utf-8")
         self.make_plan()
 
     # -- fixtures
@@ -167,7 +173,7 @@ class SealRecordTest(SealCase):
         sha = sh(self.repo, "git", "rev-parse", "origin/main")
         plan_before = planlane.plan_digests(self.state, PLAN, ("1", "2", "3", "5"))
         fingerprint = self.assertSealed()
-        self.assertEqual(1, fingerprint["version"])
+        self.assertEqual(2, fingerprint["version"])
         self.assertEqual(PLAN, fingerprint["plan"])
         self.assertEqual({"app": sha}, fingerprint["planning_bases"])
         self.assertEqual({"app": sha}, fingerprint["bases"])
@@ -390,6 +396,89 @@ class SealRefusalTest(SealCase):
         target.unlink()
         moved.rename(target)
         self.assertSealed()
+
+
+def migrate(case: SealCase) -> CardStore:
+    """Turn the state of `case` into a migrated board holding the card PLAN."""
+    cards = case.state / "cards"
+    cards.mkdir()
+    (cards / "view.json").write_text('{"version": 1, "preamble": ["# Board"], "sections": {}}', encoding="utf-8")
+    store = CardStore(cards)
+    store.create(PLAN, cardstore.format_card(PLAN, "the planned story", "ready", {}))
+    return store
+
+
+class CardDigestTest(SealCase):
+    def test_fingerprint_v2_records_card_digest(self) -> None:
+        fingerprint = self.assertSealed()
+        self.assertEqual(2, fingerprint["version"])
+        self.assertRegex(fingerprint["card"], r"^[0-9a-f]{64}$")
+        self.assertEqual(planseal.card_digest(self.state, PLAN), fingerprint["card"])
+        store = migrate(self)
+        migrated = planseal.card_digest(self.state, PLAN)
+        self.assertRegex(migrated, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(fingerprint["card"], migrated)
+        self.assertEqual(sha256(store.find(PLAN).read_bytes()), migrated)
+
+    def test_seal_refuses_missing_card(self) -> None:
+        self.board.write_text(BOARD.replace(f"[{PLAN}]", "[ELSE-1]"), encoding="utf-8")
+        self.assertEqual("missing", planseal.card_digest(self.state, PLAN))
+        self.assertRefused("is missing")
+        self.board.write_text(BOARD, encoding="utf-8")
+        migrate(self)
+        self.assertEqual("missing", planseal.card_digest(self.state, "NOPE-1"))
+        store = CardStore(self.state / "cards")
+        store.find(PLAN).unlink()
+        self.assertRefused("is missing")
+
+    def test_board_md_card_digest_is_the_card_block(self) -> None:
+        before = planseal.card_digest(self.state, PLAN)
+        self.board.write_text(BOARD.replace("another card", "another card edited").replace("finished", "done more"),
+                              encoding="utf-8")
+        self.assertEqual(before, planseal.card_digest(self.state, PLAN))
+        self.board.write_text(BOARD.replace("the planned story", "the planned story\n  - note: later"),
+                              encoding="utf-8")
+        self.assertNotEqual(before, planseal.card_digest(self.state, PLAN))
+        self.board.write_text(BOARD.replace("[PLAN-1]", "[PLAN-1 + PLAN-2]"), encoding="utf-8")
+        combined = planseal.card_digest(self.state, PLAN)
+        self.assertRegex(combined, r"^[0-9a-f]{64}$")
+        self.assertEqual(combined, planseal.card_digest(self.state, "PLAN-2"))
+        moved = BOARD.replace("## Ready\n- [PLAN-1] the planned story · track: full\n", "## Ready\n")
+        moved = moved.replace("## Done\n", "## Done\n- [PLAN-1] the planned story · track: full\n")
+        self.board.write_text(moved, encoding="utf-8")
+        self.assertNotEqual(before, planseal.card_digest(self.state, PLAN))
+        self.board.write_text(BOARD + "- [PLAN-1] twin\n", encoding="utf-8")
+        self.assertEqual("unreadable", planseal.card_digest(self.state, PLAN))
+
+    def test_malformed_board_md_refuses_seal_without_traceback(self) -> None:
+        for label, text in (("no known column", "# Board\n\n## Notes\n- [PLAN-1] x\n"),
+                            ("card before a heading", "- [PLAN-1] x\n\n## Ready\n"),
+                            ("not utf-8", None)):
+            with self.subTest(label):
+                if text is None:
+                    self.board.write_bytes(b"\xff\xfe")
+                else:
+                    self.board.write_text(text, encoding="utf-8")
+                self.assertEqual("unreadable", planseal.card_digest(self.state, PLAN))
+                self.assertRefused("is unreadable")
+        self.board.write_text(BOARD, encoding="utf-8")
+        self.assertSealed()
+
+    def test_card_digest_does_not_follow_symlink(self) -> None:
+        elsewhere = self.root / "elsewhere.md"
+        elsewhere.write_text(BOARD, encoding="utf-8")
+        self.board.unlink()
+        self.board.symlink_to(elsewhere)
+        self.assertEqual("unreadable", planseal.card_digest(self.state, PLAN))
+        self.board.unlink()
+        self.board.write_text(BOARD, encoding="utf-8")
+        store = migrate(self)
+        target = self.root / "card-target.md"
+        path = store.find(PLAN)
+        target.write_bytes(path.read_bytes())
+        path.unlink()
+        path.symlink_to(target)
+        self.assertEqual("unreadable", planseal.card_digest(self.state, PLAN))
 
 
 class BaseRecordTest(SealCase):

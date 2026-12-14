@@ -19,7 +19,7 @@ import specs
 import state
 
 HEX64 = re.compile(r"[0-9a-f]{64}")
-FINGERPRINT_KEYS = {"version", "plan", "sealed_at", "planning_bases", "bases", "files", "slices", "plan_files"}
+FINGERPRINT_KEYS = {"version", "plan", "sealed_at", "card", "planning_bases", "bases", "files", "slices", "plan_files"}
 SLICE_KEYS = {"project", "writes", "reads"}
 FIXED_PLAN_FILES = ("base.json", "handoff#1", "handoff#2", "handoff#3", "handoff#5", "handoff#meta")
 ECHO_LIMIT = 80
@@ -148,12 +148,17 @@ def _files_problems(files: object, bases: dict) -> list[str]:
 
 
 def _schema_problems(data: dict, plan_id: str, projects: dict[str, Path]) -> list[str]:
+    version = data.get("version")
+    if version == 1 and not isinstance(version, bool):
+        return ["fingerprint version 1 was sealed before card digests: the card was never checked; "
+                "re-seal with plan-seal"]
     if set(data) != FINGERPRINT_KEYS:
         return ["fingerprint keys must be exactly " + ", ".join(sorted(FINGERPRINT_KEYS))]
     found: list[str] = []
-    version = data["version"]
-    if isinstance(version, bool) or not isinstance(version, int) or version != 1:
-        found.append(f"fingerprint version must be 1, got {echo(version)}")
+    if isinstance(version, bool) or not isinstance(version, int) or version != 2:
+        found.append(f"fingerprint version must be 2, got {echo(version)}")
+    if not _is_sha(data["card"]):
+        found.append("fingerprint card is not a sha256")
     if data["plan"] != plan_id:
         found.append(f"fingerprint plan is {echo(data['plan'])}, expected {echo(plan_id)}")
     if not planseal.aware_datetime(data["sealed_at"]):
@@ -219,6 +224,8 @@ def load(state_dir: Path, plan_id: str, projects: dict[str, Path], events: list[
     plan_files = data["plan_files"]
     sealed.changed = sorted(key for key in set(plan_files) | set(snap.plan_files)
                             if plan_files.get(key) != snap.plan_files.get(key))
+    if planseal.card_digest(state_dir, plan_id) != data["card"]:
+        sealed.changed = sorted(sealed.changed + ["card"])
     used = planseal.used_projects(data["slices"])
     if "base.json" not in sealed.changed:
         record, problems = planseal.base_record(snap, plan_id, projects, used, events)
