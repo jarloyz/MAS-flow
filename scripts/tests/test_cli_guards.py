@@ -142,5 +142,91 @@ class BoardWiringTest(unittest.TestCase):
         stdin.readline.assert_not_called()
 
 
+def tree(root: Path) -> dict:
+    """Every path under `root` with its bytes (None for links and directories)."""
+    result: dict[str, bytes | None] = {}
+    for current, dirs, files in os.walk(root):
+        for name in dirs + files:
+            path = Path(current) / name
+            result[str(path.relative_to(root))] = (
+                path.read_bytes() if path.is_file() and not path.is_symlink() else None)
+    return result
+
+
+class IntakeWiringTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.config = json.loads(TEMPLATE.read_text(encoding="utf-8"))
+        self.ws = masflow.Workspace(self.root, self.config)
+        cards = self.ws.state_dir / "cards"
+        cards.mkdir(parents=True)
+        (cards / "view.json").write_text("{}", encoding="utf-8")
+        (self.ws.state_dir / "events.jsonl").write_text("", encoding="utf-8")
+        self.proposal = self.root / "proposal.json"
+        self.proposal.write_text('{"version": 1}', encoding="utf-8")
+
+    def call(self, **fields) -> dict:
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out), self.assertRaises(SystemExit):
+            masflow.cmd_intake(self.ws, SimpleNamespace(**fields))
+        return json.loads(out.getvalue())
+
+    def test_intake_report_unchanged_without_apply(self):
+        report = {"agent": "masflow", "status": "success", "summary": "s", "data": {}, "handoff_log": "l"}
+        with mock.patch("intake.run", return_value=report) as run:
+            result = self.call()
+        run.assert_called_once()
+        self.assertEqual(result["summary"], "s")
+
+    def test_intake_approve_without_apply_rejected(self):
+        with mock.patch("intake.run") as run:
+            result = self.call(apply=None, approve="abc")
+        self.assertEqual(result["status"], "rejected")
+        run.assert_not_called()
+
+    def test_intake_apply_import_failure_is_error_envelope(self):
+        with mock.patch.dict(sys.modules, {"intakeapply": None}):
+            result = self.call(apply=self.proposal, approve=None)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("cannot be imported", result["summary"])
+
+    def test_intake_apply_symlink_writes_nothing(self):
+        link = self.root / "link.json"
+        link.symlink_to(self.proposal)
+        before = tree(self.ws.state_dir)
+        result = self.call(apply=link, approve="deadbeef")
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(tree(self.ws.state_dir), before)
+
+    def test_intake_approve_without_terminal_writes_nothing(self):
+        digest = self.call(apply=self.proposal, approve=None)["data"]["digest"]
+        before = tree(self.ws.state_dir)
+        with mock.patch.object(masflow, "terminal_attached", return_value=False), \
+                mock.patch("builtins.input") as typed:
+            result = self.call(apply=self.proposal, approve=digest)
+        typed.assert_not_called()
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(tree(self.ws.state_dir), before)
+
+    def test_intake_apply_passes_human_confirms(self):
+        done = {"agent": "masflow", "status": "success", "summary": "s", "data": {}, "handoff_log": "l"}
+        with mock.patch("intakeapply.run", return_value=done) as run:
+            self.call(apply=self.proposal, approve="abc")
+        args, kwargs = run.call_args
+        self.assertEqual(args[1], self.proposal)
+        self.assertEqual(kwargs["approve"], "abc")
+        self.assertIs(kwargs["confirm"], masflow.human_confirms)
+
+    def test_template_and_sync_deny_intake_approve(self):
+        rule = "Bash(*masflow*intake*--approve*)"
+        self.assertIn(rule, self.config["claude_code"]["permissions"]["deny"])
+        masflow.write_claude_settings(self.ws)
+        written = json.loads((self.root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        self.assertIn(rule, written["permissions"]["deny"])
+        self.assertTrue(fnmatch.fnmatchcase("python3 /x/masflow.py intake --apply p.json --approve d", "*masflow*intake*--approve*"))
+
+
 if __name__ == "__main__":
     unittest.main()
