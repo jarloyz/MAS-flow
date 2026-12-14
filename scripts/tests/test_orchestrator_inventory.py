@@ -357,7 +357,7 @@ GUARD_WORD_FLOORS: dict[int, dict[str, int]] = {
     0: {"never": 1},
     1: {"never": 3, "Never": 2, "not": 3, "only": 6, "Stop": 1, "needs_human": 1, "Human": 3},
     2: {"only": 2, "Human": 1},
-    3: {"never": 8, "Never": 1, "NO": 1, "not": 9, "only": 7, "ONLY": 1, "STOP": 1, "needs_human": 3, "Human": 20},
+    3: {"never": 9,"Never": 1, "NO": 1, "not": 9, "only": 7, "ONLY": 1, "STOP": 1, "needs_human": 3, "Human": 20},
     4: {"only": 1, "Stop": 2, "needs_human": 3, "Human": 4},
     5: {"not": 2, "only": 4, "Human": 1},
     6: {"never": 3, "not": 1, "only": 2, "Human": 5},
@@ -593,9 +593,9 @@ class InventoryTest(unittest.TestCase):
                 pattern = re.compile(rf"(?<!\w){re.escape(word)}(?!\w)")
                 text = "\n".join(sections[section])
                 present = len(pattern.findall(text))
-                self.assertGreaterEqual(present, floors[word], f"floor of {word!r} in section {section} is above the source")
+                self.assertEqual(present, floors[word], f"floor of {word!r} in section {section} is not exactly the source count")
                 reduced = dict(sections)
-                reduced[section] = pattern.sub("", text, count=present - floors[word] + 1).splitlines()
+                reduced[section] = pattern.sub("", text, count=1).splitlines()
                 self.assertIn((section, word), _lost(reduced))
 
     def test_every_doc_item_is_stated_exactly_once(self) -> None:
@@ -695,6 +695,7 @@ class InventoryTest(unittest.TestCase):
     def test_pointers_resolve_to_existing_docs(self) -> None:
         self.assertEqual(_pointer_problems(self.source), [])
         self.assertEqual(len(POINTER.findall(self.source)), 3)
+        self.assertEqual(self.source.count("{{MASFLOW_DOCS}}"), 3)
         self.assertEqual(_pointer_problems("read {{MASFLOW_DOCS}}/nope.md (section 1"), ["nope.md"])
         self.assertEqual(_pointer_problems("read {{MASFLOW_DOCS}}/../x.md (section 1"), ["../x.md"])
         self.assertIn(str(DOC), self._generate_skill())

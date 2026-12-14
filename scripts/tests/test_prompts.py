@@ -417,7 +417,6 @@ class ProtocolConsistencyTest(unittest.TestCase):
         for command in boards:
             self.assertTrue(command.startswith("masflow.py board "), command)
 
-
     def test_protocol_describes_hygiene_runs_ratchet_and_override(self):
         protocol = (ROOT / "docs" / "protocol.md").read_text(encoding="utf-8")
         for needle in ("story start: masflow.py hygiene", "needs_human", "before the planner", "archive-story",
