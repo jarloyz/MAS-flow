@@ -1653,6 +1653,16 @@ def cmd_intake(ws: Workspace, args: argparse.Namespace) -> None:
     emit(intake.run(ws.state_dir, projects))
 
 
+def cmd_proposal(ws: Workspace, args: argparse.Namespace) -> None:
+    try:
+        import proposalwrite
+    except Exception as exc:  # noqa: BLE001 - any import-time failure is reported for `proposal` only
+        emit({"agent": "masflow", "status": "error", "summary": f"proposal module cannot be imported: {exc}",
+              "data": {}, "handoff_log": "proposal: module import failed"})
+        return
+    emit(proposalwrite.run(ws.state_dir, sys.stdin.buffer), ascii_only=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MAS-Flow CLI", allow_abbrev=False)
     parser.add_argument("--workspace", help="workspace root (defaults to the nearest directory with masflow.config.json)")
@@ -1756,6 +1766,7 @@ def main() -> None:
                                    allow_abbrev=False)
     intake_parser.add_argument("--apply", type=Path, metavar="PROPOSAL", help="dry run of a classifier proposal file")
     intake_parser.add_argument("--approve", metavar="DIGEST", help="with --apply: write the plan after Human confirmation")
+    sub.add_parser("proposal", help="store a classifier proposal piped on stdin as .masflow/classify-proposal.json")
     try:
         _load_boardcli().register(sub)
     except Exception:  # noqa: BLE001 - `board` stays unregistered; every other command still runs
@@ -1772,7 +1783,7 @@ def main() -> None:
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
                  "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal,
                  "plan-check": cmd_plan_check, "plan-promote": cmd_plan_promote, "board": cmd_board,
-                 "intake": cmd_intake}
+                 "intake": cmd_intake, "proposal": cmd_proposal}
     try:
         if args.command in with_args:
             with_args[args.command](ws, args)
