@@ -78,6 +78,17 @@ EVIDENCE_TABLE_ROWS = (
     ("MASFlow frente a la evidencia.md", "Evidencia de los workspaces de producto"),
     ("Product `code_audit` catches were logic defects", "not tests that cannot fail"),
 )
+TABLE_3B_ROWS = (
+    ("| guard `plan_review` | 46% (79) | 13% (31) | 8% (26) |",),
+    ("| security `story_audit` | 2% (85) | 0% (31) | 8% (24) |",),
+    ("| guard `code_audit` | 4% (202) | 6% (87) | 6% (62) |",),
+)
+EXCEPTION_SENTENCE = ("so the 8% of masflow-dev was the exception",)
+AC5_VERDICTS = (
+    ("| Security `story_audit` | Lowest yield, a hypothesis to test as a holdout in the pilot",),
+    ("| Guard `code_audit` on high-risk slices | Kept on high-risk slices",),
+)
+GATE_CHANGE_PHRASES = ("gate removed", "gate disabled", "no longer runs", "gate is removed", "gate is disabled", "removes the gate", "disables the gate")
 EVIDENCE_SOURCES = (
     ("Fagan 1976", "https://www.ida.liu.se/~TDDC90/labs/lab-papers/fagan76.pdf"),
     ("Agentless:", "https://arxiv.org/abs/2407.01489"),
@@ -237,6 +248,21 @@ class EvidenceRulesTest(unittest.TestCase):
         self.assertNotIn("useful findings are mutation-shaped (\"this test cannot fail\")", text)
         self.assertEqual(text.count("mutation-shaped"), 1)
         self.assertEqual(find(erratum.replace("62 rows in total", ""), ERRATUM_CLAUSES[3]), [])
+
+    def test_method7_3b_table_rows_and_exception_sentence_are_pinned(self):
+        text = self.docs["docs/evidence.md"]
+        for needles in TABLE_3B_ROWS + (EXCEPTION_SENTENCE,):
+            self.assertPinned(text, needles, "3b table")
+        self.assertNotIn("5% of masflow-dev", text)
+
+    def test_method7_ac5_no_gate_change_is_announced(self):
+        evidence = self.docs["docs/evidence.md"]
+        for needles in AC5_VERDICTS:
+            self.assertPinned(evidence, needles, "ac5 verdict")
+        for rel in ("docs/evidence.md", "MANIFESTO.md"):
+            lowered = self.docs[rel].lower()
+            for phrase in GATE_CHANGE_PHRASES:
+                self.assertNotIn(phrase, lowered, f"{rel}: {phrase}")
 
     def test_method6_readme_states_default_track_and_full_suite_opt_in(self):
         for needles in README_PINS:

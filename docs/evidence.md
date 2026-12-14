@@ -62,7 +62,7 @@ Source: `reports/MASFlow frente a la evidencia.md`, section 2 "Evidencia de los 
 | security `story_audit` | 2% (85) | 0% (31) | 8% (24) |
 | guard `code_audit` | 4% (202) | 6% (87) | 6% (62) |
 
-Product `code_audit` catches were logic defects (a cart button that allowed a double add, a production backup that gave GO with an empty dump, a logger that lost everything in production), not tests that cannot fail. Product `plan_review` changes include design defects such as a wrong variant price and a deploy without a flag, so the 5% of masflow-dev was the exception.
+Product `code_audit` catches were logic defects (a cart button that allowed a double add, a production backup that gave GO with an empty dump, a logger that lost everything in production), not tests that cannot fail. Product `plan_review` changes include design defects such as a wrong variant price and a deploy without a flag, so the 8% of masflow-dev was the exception.
 
 ## 4. What the evidence supports for the whole
 
