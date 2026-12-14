@@ -16,7 +16,7 @@ Two ideas shape the flow:
 
 ## 1.5 Strategic Planning Phase
 1. The **Planner** reads `handoff.md`, `core_architecture.md` and the maps.
-2. It proposes 2-4 scored solution options and assigns the **track**: `fast` (cosmetic/config), `standard` (one bounded context, no architect) or `full` (everything else). See the [Protocol](protocol.md).
+2. It proposes 2-4 scored solution options and assigns the **track**: `fast` (cosmetic/config), `standard` (one bounded context, no architect; the default, `full` only when `track_reason` names the `standard` criterion that fails, including a migration, new middleware or a security-sensitive design change) or `full` (everything else). See the [Protocol](protocol.md).
 3. A goal that does not fit one story (more slices than the budget) is an **epic**: each option names the first story and the follow-up stories.
 4. **Human Decision:** the Human selects one option; the Planner writes the User Story + Acceptance Criteria into `handoff.md` and the follow-up stories as board cards (an epic's stories only; other leftovers follow the Remnants rule).
 
@@ -26,6 +26,7 @@ Two ideas shape the flow:
 3. The Orchestrator persists the pointers in `handoff.md` §2.
 
 ## 3. Design Phase (`full` track)
+A `standard` story has no design phase, but when its plan touches the `[security]` surface it also runs `threat_model`: the orchestrator writes the required controls into the slice spec and §3 and re-runs it, with the same `med`/`high` → Human rule.
 1. The **Architect** reads the User Story, the research pointers, `core_architecture.md`, `functional_map.md` and `lessons.md`.
 2. It writes the plan into `handoff.md` §3 — approach, slice table, AC traceability — and **one spec file per slice** in `slices/`. A slice is ≤ 3-4 files (one project, one bounded context, one layer) with a **risk** mark and a **wave**. Specs describe contracts, files and named tests; the executor writes the code.
 3. In parallel, the **Guard** reviews the plan (`plan_review`) and the **Security** auditor writes the threat model. When every finding is `low` or `info` they go to remnants with no architect round; otherwise the Architect revises once with all findings, both reviews re-run on the delta, and a second revision happens only while a `blocker` remains. A `med` or `high` still open goes to handoff §5 and the Human. No code is written before this closes.
