@@ -262,8 +262,9 @@ class SealedPlanLoadTest(SealedPlanCase):
             opened.append(str(path))
             return real_open(path, *args, **kwargs)
 
+        events = self.events()
         with planseal.take_snapshot(self.state, PLAN) as snap, mock.patch.object(planseal.os, "open", recording):
-            sealed = plansealed.load(self.state, PLAN, self.projects, self.events(), snap)
+            sealed = plansealed.load(self.state, PLAN, self.projects, events, snap)
         self.assertEqual([], sealed.invalid)
         self.assertEqual([str(planlane.fingerprint_path(self.state, PLAN))], opened)
 

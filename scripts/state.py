@@ -311,10 +311,34 @@ def append_ascii_event(state_dir: Path, event: dict) -> None:
     _append_line(state_dir, json.dumps(event, ensure_ascii=True) + "\n")
 
 
-def read_events(state_dir: Path) -> list[dict]:
+def _open_event_log(state_dir: Path) -> int | None:
+    """Open events.jsonl read-only without following a link or blocking on a FIFO; None when it is missing.
+
+    A link, a directory or a non-regular file raises EventLogError. Creates, locks and waits for nothing.
+    """
     path = state_dir / "events.jsonl"
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | _SAFE_OPEN)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in _REFUSED_ERRNOS:
+            raise EventLogError(f"{path} is a link, a directory or a FIFO without a writer") from exc
+        raise
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise EventLogError(f"{path} is not a regular file")
+    return descriptor
+
+
+def read_events(state_dir: Path) -> list[dict]:
+    descriptor = _open_event_log(state_dir)
+    if descriptor is None:
+        return []
+    with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+        text = handle.read()
     events = []
-    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+    for line in text.splitlines():
         try:
             events.append(json.loads(line))
         except json.JSONDecodeError:
@@ -327,17 +351,17 @@ def read_events_tail(state_dir: Path, max_bytes: int) -> tuple[list[dict], bool]
 
     Same line splitting as `read_events`. When the file is truncated, everything through the first newline of the
     window is dropped at byte level, so a cut line (or a line that starts exactly at the window start) never
-    reaches the parser. OSError and UnicodeDecodeError propagate; a missing file is `([], False)`.
+    reaches the parser. OSError and UnicodeDecodeError propagate (EventLogError for a non-regular file); a
+    missing file is `([], False)`.
     """
-    path = state_dir / "events.jsonl"
-    try:
-        with path.open("rb") as handle:
-            size = handle.seek(0, os.SEEK_END)
-            truncated = size > max_bytes
-            handle.seek(max(size - max_bytes, 0))
-            raw = handle.read(max_bytes)
-    except FileNotFoundError:
+    descriptor = _open_event_log(state_dir)
+    if descriptor is None:
         return [], False
+    with os.fdopen(descriptor, "rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        truncated = size > max_bytes
+        handle.seek(max(size - max_bytes, 0))
+        raw = handle.read(max_bytes)
     if truncated:
         newline = raw.find(b"\n")
         raw = b"" if newline < 0 else raw[newline + 1:]

@@ -281,5 +281,55 @@ class EventSafetyTest(SafePrimitivesCase):
         self.assertIsInstance(caught[0], state.EventLogError)
 
 
+class EventReadSafetyTest(SafePrimitivesCase):
+    def attempt(self, reader):
+        caught: list[BaseException] = []
+
+        def run():
+            try:
+                reader()
+            except BaseException as exc:  # noqa: BLE001 - recorded for the assertion
+                caught.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(5)
+        self.assertFalse(thread.is_alive(), "reader blocked")
+        return caught
+
+    def test_read_events_refuses_fifo_dir_symlink(self):
+        events = self.dir / "events.jsonl"
+        readers = {"read_events": lambda: state.read_events(self.dir),
+                   "read_events_tail": lambda: state.read_events_tail(self.dir, 1024)}
+        makers = {"fifo": lambda: os.mkfifo(events), "directory": events.mkdir,
+                  "symlink": lambda: events.symlink_to(self.outside)}
+        for reader_name, reader in readers.items():
+            for kind, make in makers.items():
+                with self.subTest(reader=reader_name, kind=kind):
+                    make()
+                    try:
+                        caught = self.attempt(reader)
+                    finally:
+                        if events.is_dir() and not events.is_symlink():
+                            events.rmdir()
+                        else:
+                            events.unlink()
+                    self.assertEqual(len(caught), 1, caught)
+                    self.assertIsInstance(caught[0], state.EventLogError)
+                    self.assertIn("events.jsonl", str(caught[0]))
+                    self.assertEqual(self.outside.read_text(encoding="utf-8"), "keep\n")
+
+    def test_read_events_missing_and_regular_unchanged(self):
+        self.assertEqual(state.read_events(self.dir), [])
+        self.assertEqual(state.read_events_tail(self.dir, 10), ([], False))
+        self.assertFalse((self.dir / "events.jsonl").exists())
+        (self.dir / "events.jsonl").write_text('{"n": 1}\nnot json\n{"n": 2}\n{"n": 3}\n', encoding="utf-8")
+        self.assertEqual(state.read_events(self.dir), [{"n": 1}, {"n": 2}, {"n": 3}])
+        self.assertEqual(state.read_events_tail(self.dir, 1024),
+                         ([{"n": 1}, {"n": 2}, {"n": 3}], False))
+        # window of 14 bytes starts inside the {"n": 2} line: it is cut, only {"n": 3} survives
+        self.assertEqual(state.read_events_tail(self.dir, 14), ([{"n": 3}], True))
+
+
 if __name__ == "__main__":
     unittest.main()

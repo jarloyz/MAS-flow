@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import masflow  # noqa: E402
 import state  # noqa: E402
+from tests import test_plancheck as plancheck_tests  # noqa: E402
 
 SCRIPT = masflow.MASFLOW_DIR / "scripts" / "masflow.py"
 TEMPLATE = masflow.TEMPLATES_DIR / masflow.CONFIG_NAME
@@ -82,6 +84,60 @@ class EventLogGuardTest(unittest.TestCase):
         self.assertNotIn("Traceback", done.stdout + done.stderr)
         self.assertEqual(handoff.read_text(encoding="utf-8"), handoff_before)
         self.assertEqual(self.outside.read_text(encoding="utf-8"), "keep\n")
+
+
+class EventReadingCommandsTest(plancheck_tests.PlanCheckCase):
+    """plan-check (not plan-seal): it fetches first, then reads the events under the lock, so a refusal here proves
+    the reader itself refused. Run through `masflow.main` so the real `EventLogError` -> `refuse` wiring is used."""
+
+    def run_main(self) -> tuple[int | None, str, list[BaseException]]:
+        out = io.StringIO()
+        result: dict = {}
+        caught: list[BaseException] = []
+
+        def work():
+            try:
+                masflow.main()
+            except SystemExit as exc:
+                result["code"] = exc.code
+            except BaseException as exc:  # noqa: BLE001 - recorded for the assertion
+                caught.append(exc)
+
+        argv = ["masflow.py", "plan-check", plancheck_tests.PLAN]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(masflow, "find_workspace", return_value=self.ws), \
+                mock.patch("sys.stdout", out):
+            thread = threading.Thread(target=work, daemon=True)
+            thread.start()
+            thread.join(20)
+        self.assertFalse(thread.is_alive(), "plan-check blocked on events.jsonl")
+        return result.get("code"), out.getvalue(), caught
+
+    def test_event_reading_commands_refuse_fifo_and_directory_log(self):
+        self.sealed_plan()
+        events = self.state / "events.jsonl"
+        handoff = self.state / "handoff.md"
+        handoff.write_bytes(b"live handoff\n")
+        events.unlink()
+        for kind in ("fifo", "directory"):
+            with self.subTest(kind=kind):
+                if kind == "fifo":
+                    os.mkfifo(events)
+                else:
+                    events.mkdir()
+                try:
+                    code, printed, caught = self.run_main()
+                finally:
+                    if events.is_dir():
+                        events.rmdir()
+                    else:
+                        events.unlink()
+                self.assertEqual(caught, [])
+                self.assertEqual(code, 1, printed)
+                envelope = json.loads(printed)
+                self.assertEqual(envelope["status"], "error")
+                self.assertIn("events.jsonl", envelope["summary"])
+                self.assertNotIn("Traceback", printed)
+                self.assertEqual(handoff.read_bytes(), b"live handoff\n")
 
 
 class BoardWiringTest(unittest.TestCase):
