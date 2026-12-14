@@ -151,20 +151,28 @@ class EvidenceRulesTest(unittest.TestCase):
     def test_security_trigger_points_at_the_slice_rule(self):
         text = self.prompts["security"]
         self.assertPinned(text, TRIGGER_NEEDLES, "threat_model trigger")
-        self.assertIn("**Security slice:**", text)
         self.assertEqual(len(find(text, SECURITY_SLICE)), 1, "pointer resolves")
+
+    @staticmethod
+    def trigger_violations(text: str) -> list[str]:
+        """Checks (a) exactly one trigger sentence and (b) no '(' and no canonical term in it."""
+        hits = find(text, TRIGGER_NEEDLES)
+        if len(hits) != 1:
+            return [f"expected one trigger sentence, found {len(hits)}"]
+        problems = []
+        if "(" in hits[0]:
+            problems.append("parenthesis")
+        problems += [f"term {t}" for t in CANONICAL_TERMS if t in hits[0]]
+        return problems
 
     def test_security_trigger_does_not_enumerate_surfaces(self):
         text = self.prompts["security"]
-        hits = find(text, TRIGGER_NEEDLES)
-        self.assertEqual(len(hits), 1)
-        self.assertNotIn("(", hits[0])
-        for term in CANONICAL_TERMS:
-            self.assertNotIn(term, hits[0], f"trigger enumerates {term}")
-        regressed = text.replace(hits[0], hits[0].rstrip(".") + " (authentication, payments, webhooks).")
-        regressed_hits = find(regressed, TRIGGER_NEEDLES)
-        self.assertEqual(len(regressed_hits), 1)
-        self.assertTrue("(" in regressed_hits[0] or any(t in regressed_hits[0] for t in CANONICAL_TERMS), "synthetic proof")
+        self.assertEqual(self.trigger_violations(text), [])
+        hit = find(text, TRIGGER_NEEDLES)[0]
+        regressed = text.replace(hit, hit.rstrip(".") + " (authentication, payments, webhooks).")
+        self.assertNotEqual(self.trigger_violations(regressed), [], "parenthesised enumeration")
+        plain = text.replace(hit, hit.rstrip(".") + ", such as payments and webhooks.")
+        self.assertIn("term payments", self.trigger_violations(plain), "unparenthesised enumeration")
 
 
 if __name__ == "__main__":
