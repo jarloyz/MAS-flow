@@ -3,10 +3,12 @@ MAS-Flow card graph: dependency edges, cycles and file overlaps between open car
 
 Pure functions, no I/O. Input is a list of `{"id": str, "fields": dict[str, str]}`. Field values are stored text:
 they are split on commas, stripped and emptied tokens dropped (nothing is refused here).
+`descendants` and `order` give the deterministic dependency order of cards.
 """
 from __future__ import annotations
 
 import fnmatch
+import heapq
 import posixpath
 import re
 from itertools import combinations
@@ -96,6 +98,68 @@ def cycles(ids: list[str], internal: list[dict]) -> list[list[str]]:
                 parent = work[-1][0]
                 low[parent] = min(low[parent], low[node])
     return sorted(found)
+
+
+def _order_adjacency(ids: list[str], internal: list[dict]) -> dict[str, set[str]]:
+    """Successor sets over the `after`/`blocks` edges whose two ends are in `ids`."""
+    known = set(ids)
+    graph: dict[str, set[str]] = {node: set() for node in known}
+    for edge in internal:
+        if edge["kind"] in ("after", "blocks") and edge["from"] in known and edge["to"] in known:
+            graph[edge["from"]].add(edge["to"])
+    return graph
+
+
+def descendants(ids: list[str], internal: list[dict]) -> dict[str, int]:
+    """Per id, how many distinct cards are reachable over `after`/`blocks` edges (the cards it unblocks)."""
+    graph = _order_adjacency(ids, internal)
+    result: dict[str, int] = {}
+    for node in graph:
+        seen: set[str] = set()
+        pending = list(graph[node])
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            pending.extend(graph[current])
+        seen.discard(node)
+        result[node] = len(seen)
+    return result
+
+
+def order(ids: list[str], internal: list[dict], ranks: dict[str, tuple]) -> list[str]:
+    """Topological order of `ids`; among free cards the smallest `(-descendants, *rank, id)` goes first.
+
+    The caller gives every id a rank; a missing one counts as `()`. Raises ValueError on duplicate ids or a cycle.
+    """
+    if len(set(ids)) != len(ids):
+        raise ValueError("duplicate ids: " + ", ".join(sorted({i for i in ids if ids.count(i) > 1})))
+    graph = _order_adjacency(ids, internal)
+    restricted = [{"from": a, "to": b, "kind": "after"} for a in sorted(graph) for b in sorted(graph[a])]
+    loops = cycles(sorted(graph), restricted)
+    if loops:
+        raise ValueError("dependency cycle: " + "; ".join(" -> ".join(members) for members in loops))
+    reach = descendants(ids, internal)
+    waiting = {node: 0 for node in graph}
+    for node in graph:
+        for target in graph[node]:
+            waiting[target] += 1
+
+    def key(node: str) -> tuple:
+        return (-reach[node], *ranks.get(node, ()), node)
+
+    heap = [(key(node), node) for node in graph if waiting[node] == 0]
+    heapq.heapify(heap)
+    result: list[str] = []
+    while heap:
+        _, node = heapq.heappop(heap)
+        result.append(node)
+        for target in sorted(graph[node]):
+            waiting[target] -= 1
+            if waiting[target] == 0:
+                heapq.heappush(heap, (key(target), target))
+    return result
 
 
 def stem(path: str) -> str | None:
