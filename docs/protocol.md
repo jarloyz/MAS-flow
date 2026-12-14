@@ -15,7 +15,8 @@ All state lives in the project's state directory (default `.masflow/`). It is pl
 | `board.md` | Task flow: Inbox → Ready → In Progress → Blocked → Done (WIP 1) | documenter adds `CHECK-<n>`, escape and map-gap cards; planner adds epic stories to Ready and `IDEA-*` only after Human approval · Human prioritizes · orchestrator starts/blocks · documenter closes. Open cards carry `track:`; follow-up cards (`from <story>` / `after <story>`) also `cap:`; Blocked cards carry `owner:`, `next:`, `review: <date>`. On a migrated board (`cards/view.json` exists) the writer path is the card store `cards/` through `masflow.py board`, and `board.md` is the view regenerated after every `board` write; see [`board-migration.md`](board-migration.md) |
 | `repository_map.md` | Where things live, by project and area | documenter |
 | `functional_map.md` | One entry per canonical component (what does X / where is X) — prevents duplicate implementations | documenter |
-| `lessons.md` | **Active Rules** (binding, scoped by role), **Escapes** (defects no gate caught), retired rules, rejection log | documenter |
+| `lessons.md` | **Active Rules** (binding, scoped by role), **Escapes** (defects no gate caught), retired rules, rejection log. Rotated Escapes and Log lines live in `lessons_archive.md` | documenter |
+| `lessons_archive.md` | Escapes and Log lines rotated out of `lessons.md`, same line format | `masflow.py lessons-rotate` only; agents never edit it (denied in the config template) |
 | `history.md` | Completed stories and ADRs | documenter |
 | `events.jsonl` | One machine-readable event per result — the source of `masflow.py stats`. Writes to it and to the handoff are serialized (`.lock`), so results of parallel gates can be logged at the same time | `masflow.py` |
 | `baseline.json`, `verify_log.md`, `verify_logs/` | Known failing tests, one line per verify run, raw suite output | `masflow.py verify` |
@@ -65,6 +66,8 @@ Every agent re-reads the state files on every run, so their size is paid hundred
 | `slice_spec_kb` | 6 KB | A spec names contracts and tests. A bigger one is writing the code twice. |
 | `log_line_chars` | 240 | Detail lives in the agent's result, not in the log. |
 | `active_rules` / `active_rules_kb` | 30 / 8 KB | Rules are read by every agent forever; graduate them to deterministic checks. |
+
+**State-file budgets.** `masflow.py check` also measures six state files in bytes, configurable in `masflow.config.json → state_budgets`. Defaults, in `STATE_FILES` order: `core_architecture.md` 12288, `product_map.md` 32768, `functional_map.md` 24576, `repository_map.md` 16384, `lessons.md` 16384, `history.md` 32768. Over budget is a warning; `state_budgets.strict` true makes it a failure. Bad values fail closed. The report names the largest `##` sections as split or rotation candidates. `masflow.py lessons-rotate` is a dry run by default; `--apply` writes the archive first, then shortens `lessons.md`. The orchestrator or the Human runs `masflow.py lessons-rotate --apply` in Phase 6, never another agent. No allow entry exists for lessons-rotate on purpose, so the call is never pre-approved by the allow list.
 
 ## 4. Statuses and the result envelope
 

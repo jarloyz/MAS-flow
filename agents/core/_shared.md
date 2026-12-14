@@ -15,7 +15,7 @@
 | `history.md` | Completed stories and ADRs. | documenter |
 | `prepared/<ID>/` | A plan prepared ahead: `handoff.md`, `slices/`, `base.json`, `fingerprint.json`. Same writers as the live files; the JSON files by `masflow.py` only. | as the live files · `masflow.py` |
 | `.main/<repo>/` | Checkout of origin/main for planning reads. | `masflow.py` only; agents never edit it |
-| `events.jsonl`, `verify_log.md`, `baseline.json`, `hygiene_baseline.json`, `board_snapshot.json`, `archive/` | Machine records: one event per result, verify runs, known failing tests, accepted hygiene findings, last good board text, closed stories. | `masflow.py` only |
+| `events.jsonl`, `verify_log.md`, `baseline.json`, `hygiene_baseline.json`, `board_snapshot.json`, `archive/`, `lessons_archive.md` | Machine records: one event per result, verify runs, known failing tests, accepted hygiene findings, last good board text, closed stories, rotated lessons (filled by `masflow.py lessons-rotate`). | `masflow.py` only |
 
 Absolute paths: handoff `{{HANDOFF}}`, slice specs `{{SLICES_DIR}}/slice-<id>.md`, architecture `{{CORE_ARCH}}`, product map `{{PRODUCT_MAP}}`, board `{{BOARD}}`, lessons `{{LESSONS}}`.
 
@@ -48,6 +48,8 @@ Every agent re-reads the state files on every run, so their size is paid hundred
 {{BUDGETS}}
 
 The whole plan, meaning §3 Technical Plan plus all slice specs of a story together, stays within 40 KB next to the per-part caps above.
+
+- `masflow.py check` reports the six state files against byte budgets in `state_budgets` (config): over budget is a warning, and `state_budgets.strict` true turns it into a failure.
 
 Read only what your task needs: the front matter, the sections your role names and — for slice work — your slice spec. Never load the whole state directory.
 
