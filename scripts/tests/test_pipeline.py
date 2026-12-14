@@ -606,6 +606,91 @@ class CliTest(CliCase):
         return {str(p.relative_to(state_dir)): p.read_bytes() if p.is_file() else b""
                 for p in sorted(state_dir.rglob("*"))}
 
+    def _big_history(self, size: int = 40000) -> Path:
+        history = self.root / ".masflow" / "history.md"
+        history.write_text("# History\n\n## Big section\n" + "x" * size + "\n", encoding="utf-8")
+        return history
+
+    def test_check_reports_state_file_budgets(self):
+        code, output = self.run_cli("check")
+        self.assertEqual(code, 0, output)
+        self.assertIn("masflow check: OK", output)
+        self.assertIn("state-file budgets:", output)
+        for name in ("core_architecture.md", "product_map.md", "functional_map.md", "repository_map.md",
+                     "lessons.md", "history.md"):
+            self.assertRegex(output, rf"{name}: \d+ B, budget \d+ B \(default\)")
+        (self.root / ".masflow" / "history.md").unlink()
+        code, output = self.run_cli("check")
+        self.assertEqual(code, 1)
+        self.assertIn("history.md: absent", output)
+        self.assertIn("missing state file", output)
+
+    def test_check_warns_on_state_budget_without_failing(self):
+        self._big_history()
+        code, output = self.run_cli("check")
+        self.assertEqual(code, 0, output)
+        self.assertIn("masflow check: warnings", output)
+        self.assertIn("## Big section", output)
+
+    def test_state_budget_warning_leaves_other_problems_unchanged(self):
+        self._big_history()
+        self._set_config(phases=["a", "a"])
+        code, output = self.run_cli("check")
+        self.assertEqual(code, 1, output)
+        self.assertIn("config.phases:", output)
+        problem_lines = output.split("masflow check: problems found", 1)[1]
+        self.assertNotIn("state budget", problem_lines)
+
+    def test_check_fails_on_state_budget_when_strict(self):
+        history = self._big_history()
+        self._set_config(state_budgets={"strict": True})
+        code, output = self.run_cli("check")
+        self.assertEqual(code, 1, output)
+        self.assertIn("masflow check: problems found", output)
+        self.assertIn(f"history.md is {history.stat().st_size} B", output)
+        self.assertIn("32768", output)
+
+    def test_check_fails_closed_on_bad_state_budget_config(self):
+        self._set_config(state_budgets={"lessons.md": "10"})
+        code, output = self.run_cli("check")
+        self.assertEqual(code, 1, output)
+        self.assertIn("config.state_budgets", output)
+        self.assertIn("lessons.md", output)
+
+    def _lessons_with_log_line(self) -> Path:
+        lessons = self.root / ".masflow" / "lessons.md"
+        lessons.write_text(lessons.read_text(encoding="utf-8").rstrip("\n") + "\n- 2026-01-01 HU-1 slice 1 — guard: cause\n",
+                           encoding="utf-8")
+        return lessons
+
+    def test_lessons_rotate_cli_dry_run_and_apply(self):
+        lessons = self._lessons_with_log_line()
+        before = lessons.read_bytes()
+        code, output = self.run_cli("lessons-rotate")
+        self.assertEqual(code, 0, output)
+        self.assertFalse(json.loads(output)["data"]["applied"])
+        self.assertEqual(lessons.read_bytes(), before)
+        code, output = self.run_cli("lessons-rotate", "--apply")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(json.loads(output)["data"]["applied"])
+        archive = self.root / ".masflow" / "lessons_archive.md"
+        self.assertIn("HU-1 slice 1 — guard: cause", archive.read_text(encoding="utf-8"))
+
+    def test_lessons_rotate_cli_refusal_exit_code(self):
+        self._lessons_with_log_line()
+        target = self.root / "elsewhere.md"
+        target.write_text("x\n", encoding="utf-8")
+        (self.root / ".masflow" / "lessons_archive.md").symlink_to(target)
+        code, output = self.run_cli("lessons-rotate", "--apply")
+        self.assertEqual(code, masflow.EXIT_CODES["rejected"], output)
+        envelope, _ = json.JSONDecoder().raw_decode(output[output.index("{"):])
+        self.assertEqual(envelope["status"], "rejected")
+
+    def test_new_modules_are_imported_lazily(self):
+        source = (Path(masflow.__file__)).read_text(encoding="utf-8")
+        for module in ("statebudget", "lessonsrotate"):
+            self.assertNotRegex(source, rf"(?m)^(import|from) {module}\b")
+
     def test_check_reports_bad_phases(self):
         for bad in (["a", "a"], "a", []):
             self._set_config(phases=bad)

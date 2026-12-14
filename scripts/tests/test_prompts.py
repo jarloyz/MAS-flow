@@ -384,10 +384,12 @@ class ProtocolConsistencyTest(unittest.TestCase):
             "Edit(/{workspace}/.masflow/.gitignore)", "Write(/{workspace}/.masflow/.gitignore)",
             "Edit(/{workspace}/.masflow/classify-proposal.json)",
             "Write(/{workspace}/.masflow/classify-proposal.json)",
+            "Edit(/{workspace}/.masflow/lessons_archive.md)",
+            "Write(/{workspace}/.masflow/lessons_archive.md)",
         ]
         config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
         self.assertEqual(len(allow), 21)
-        self.assertEqual(len(deny), 25)
+        self.assertEqual(len(deny), 27)
         self.assertEqual(config["claude_code"]["permissions"]["allow"], allow)
         self.assertEqual(config["claude_code"]["permissions"]["deny"], deny)
         self.assertEqual(config["command_guard"], {"blocked": [], "hint": ""})
