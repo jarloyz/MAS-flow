@@ -117,3 +117,7 @@ The config template ships with all of them: the merge is automatic, and a permis
 - **`format_on_edit.py`** (PostToolUse, only when a project sets `format_on_edit`): formats each edited file so formatting never reaches a gate.
 
 All locate `masflow.config.json` from `$CLAUDE_PROJECT_DIR`, so they work unchanged in any workspace.
+
+## 6. Which MAS-Flow version a workspace runs
+
+For a clone, run `git -C MAS-Flow describe --tags`. For a copy without git history, run `cat MAS-Flow/VERSION`. `CHANGELOG.md` lists what each version changed.

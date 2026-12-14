@@ -25,3 +25,9 @@ The flow records what happened — every result, every rejection, every defect t
 
 ### 8. Evidence Decides
 Evidence decides, not intuition. Every MAS-Flow practice cites its evidence or is declared a hypothesis. Every change to MAS-Flow states the measured problem it solves, the product workspace where it appeared and the metric that judges it; if after 5 stories the metric has not improved, the change is reverted. No card about MAS-Flow is added unless it comes from a measured problem in a real project, except security remnants of `sev: med` or higher, which still create a note or card as the Remnants rule says. This principle never overrides the shared protocol: the Remnants rule, escape cards and CHECK cards stay binding. Reverting a security or guardrail control is always a Human decision.
+
+### 9. Prove the Whole
+MAS-Flow is a hypothesis until it is compared with a single agent at an equal budget: the published evidence supports its pieces, not the whole pipeline (docs/evidence.md section 1, https://github.com/jarloyz/MAS-flow/blob/main/docs/evidence.md). The A vs C experiment in a product workspace, one card at a time, MAS-Flow as is against one agent with the full suite as gate, is how the hypothesis is tested; see [docs/evidence.md](docs/evidence.md) section 4.
+
+### 10. Execution over Opinion
+A gate that runs code, or asks a mutation-style question ("would this test fail without the behaviour?"), beats a same-model reader that gives an opinion (docs/evidence.md sections 2 and 3, [docs/evidence.md](docs/evidence.md)). Product time counts over pipeline time: effort spent on the pipeline itself is judged against the product work it enables. This principle removes no gate, and a security or guardrail control is reverted only by the Human.
