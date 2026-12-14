@@ -9,10 +9,12 @@ fails closed (`needs_human`) on an unmigrated board, an old SQLite, no FTS5 or a
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import stat
 import tempfile
@@ -22,12 +24,15 @@ from pathlib import Path
 import board
 import boardview
 import cardgraph
+import state
 from cardstore import ARCHIVE_DIR, Card, CardError, CardStore
 
 LOG = logging.getLogger("masflow.cardindex")
 
 INDEX_NAME = "index.sqlite"
 TEMP_PREFIX = "index.sqlite.tmp-"
+OWNER_LOCK = ".lock"
+TEMP_NAME = re.compile(r"index\.sqlite\.tmp-[a-z0-9_]{8}")
 SCHEMA_VERSION = "1"
 MIN_SQLITE = (3, 31, 0)
 COUNT_TABLES = ("cards", "files", "edges", "groups", "fts")
@@ -187,9 +192,10 @@ def _is_single_regular(info: os.stat_result) -> bool:
 
 
 def _cleanup(tmp: Path | None) -> None:
+    """Remove the data files, the owner lock and the directory; runs while the builder still holds the owner lock."""
     if tmp is None:
         return
-    for name in (INDEX_NAME, INDEX_NAME + "-journal"):
+    for name in (INDEX_NAME, INDEX_NAME + "-journal", OWNER_LOCK):
         try:
             os.lstat(tmp / name)
         except FileNotFoundError:
@@ -203,8 +209,20 @@ def _cleanup(tmp: Path | None) -> None:
             LOG.warning("index temporary %s not removed: %s", tmp / name, exc)
     try:
         os.rmdir(tmp)
+    except FileNotFoundError:
+        pass
     except OSError as exc:
         LOG.warning("index temporary directory %s not removed: %s", tmp, exc)
+
+
+def _require_owner_lock(tmp: Path, owner: tuple[int, int]) -> None:
+    """The lock the builder holds must still be the file named `.lock` in its directory (no sweeper won the race)."""
+    try:
+        info = os.lstat(tmp / OWNER_LOCK)
+    except OSError as exc:
+        raise IndexRefusal("needs_human", f"{tmp} was swept before its owner lock was taken; re-run") from exc
+    if (info.st_dev, info.st_ino) != owner:
+        raise IndexRefusal("needs_human", f"{tmp} owner lock was replaced before it was taken; re-run")
 
 
 def _has_serialize() -> bool:
@@ -241,41 +259,164 @@ def _build(state_dir: Path, entries: list[tuple[Path, Card]], expect_digest: str
     """
     state_dir = Path(state_dir)
     tmp: Path | None = None
+    cleaned = False
     try:
         tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=state_dir)))
-        built = tmp / INDEX_NAME
-        descriptor = os.open(built, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            info = os.fstat(descriptor)
-            if not _is_single_regular(info):
-                raise IndexRefusal("needs_human", f"{built} is not a fresh single-link file")
-            identity = (info.st_dev, info.st_ino)
-            if _has_serialize():
-                _write_serialized(descriptor, entries, expect_digest)
-        finally:
-            os.close(descriptor)
-        if not _has_serialize():
-            conn = sqlite3.connect(built.as_uri() + "?mode=rw", uri=True)
+        with state.locked(tmp) as owner:
             try:
-                conn.execute("PRAGMA journal_mode=OFF")
-                _populate(conn, entries, expect_digest)
+                _require_owner_lock(tmp, owner)
+                return _build_in(tmp, state_dir, entries, expect_digest)
             finally:
-                conn.close()
-        after = os.lstat(built)
-        if not _is_single_regular(after) or (after.st_dev, after.st_ino) != identity:
-            raise IndexRefusal("needs_human", f"{built} changed while it was built")
-        target = state_dir / INDEX_NAME
-        try:
-            existing = os.lstat(target)
-        except FileNotFoundError:
-            existing = None
-        if existing is not None and not stat.S_ISREG(existing.st_mode):
-            raise IndexRefusal("needs_human", f"{target} must be a regular file (not a symlink)")
-        os.replace(built, target)
-        LOG.info("index built at %s: %d card(s)", target, len(entries))
-        return target
+                _cleanup(tmp)
+                cleaned = True
     finally:
-        _cleanup(tmp)
+        if not cleaned:
+            _cleanup(tmp)
+
+
+def _build_in(tmp: Path, state_dir: Path, entries: list[tuple[Path, Card]], expect_digest: str) -> Path:
+    built = tmp / INDEX_NAME
+    descriptor = os.open(built, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if not _is_single_regular(info):
+            raise IndexRefusal("needs_human", f"{built} is not a fresh single-link file")
+        identity = (info.st_dev, info.st_ino)
+        if _has_serialize():
+            _write_serialized(descriptor, entries, expect_digest)
+    finally:
+        os.close(descriptor)
+    if not _has_serialize():
+        conn = sqlite3.connect(built.as_uri() + "?mode=rw", uri=True)
+        try:
+            conn.execute("PRAGMA journal_mode=OFF")
+            _populate(conn, entries, expect_digest)
+        finally:
+            conn.close()
+    after = os.lstat(built)
+    if not _is_single_regular(after) or (after.st_dev, after.st_ino) != identity:
+        raise IndexRefusal("needs_human", f"{built} changed while it was built")
+    target = state_dir / INDEX_NAME
+    try:
+        existing = os.lstat(target)
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and not stat.S_ISREG(existing.st_mode):
+        raise IndexRefusal("needs_human", f"{target} must be a regular file (not a symlink)")
+    os.replace(built, target)
+    LOG.info("index built at %s: %d card(s)", target, len(entries))
+    return target
+
+
+_SKIP = "vanished"
+_DATA_NAMES = (INDEX_NAME, INDEX_NAME + "-journal")
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _identity(info: os.stat_result) -> tuple[int, int]:
+    return (info.st_dev, info.st_ino)
+
+
+def _sweep_dir(parent: int, name: str) -> str | None:
+    """Remove one pattern-named temporary directory when its owner is proven dead; else the reason it was kept.
+
+    Everything is reached through descriptors (never a path), so a swapped link cannot redirect a removal. Returns
+    None when removed and `_SKIP` when the directory vanished meanwhile (its builder finished).
+    """
+    try:
+        info = os.lstat(name, dir_fd=parent)
+    except FileNotFoundError:
+        return _SKIP
+    if not stat.S_ISDIR(info.st_mode):
+        return "not_a_directory"
+    if info.st_uid != os.getuid():
+        return "not_owned"
+    try:
+        handle = os.open(name, _DIR_FLAGS, dir_fd=parent)
+    except FileNotFoundError:
+        return _SKIP
+    except OSError:
+        return "changed"
+    try:
+        if _identity(os.fstat(handle)) != _identity(info):
+            return "changed"
+        try:
+            lock = os.open(OWNER_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=handle)
+        except FileNotFoundError:
+            return "no_owner_lock"
+        except OSError:
+            return "unsafe_owner_lock"
+        try:
+            held = os.fstat(lock)
+            if not _is_single_regular(held):
+                return "unsafe_owner_lock"
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "in_use"
+            return _remove_proven_dead(parent, name, handle, _identity(info), _identity(held))
+        finally:
+            os.close(lock)
+    finally:
+        os.close(handle)
+
+
+def _remove_proven_dead(parent: int, name: str, handle: int, directory: tuple[int, int], owner: tuple[int, int]) -> str | None:
+    """With the owner lock held: remove the known files, the lock, then the directory, or keep it untouched."""
+    found: dict[str, tuple[int, int]] = {}
+    for entry in os.listdir(handle):
+        try:
+            info = os.lstat(entry, dir_fd=handle)
+        except FileNotFoundError:
+            return "unexpected_entry"
+        if entry not in (*_DATA_NAMES, OWNER_LOCK) or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            return "unexpected_entry"
+        found[entry] = _identity(info)
+    if found.get(OWNER_LOCK) != owner:
+        return "unexpected_entry"
+    try:
+        for entry in (*_DATA_NAMES, OWNER_LOCK):
+            if entry in found and not state.unlink_if_same(entry, found[entry], dir_fd=handle):
+                return "remove_failed"
+        if _identity(os.lstat(name, dir_fd=parent)) != directory:
+            return "remove_failed"
+        os.rmdir(name, dir_fd=parent)
+    except OSError as exc:
+        LOG.warning("index temporary %s not removed: %s", name, exc)
+        return "remove_failed"
+    return None
+
+
+def sweep_stale(state_dir: Path) -> dict:
+    """Remove the temporary build directories whose owner is proven dead (its lock is free and nothing else is in it).
+
+    Only names that fully match `TEMP_NAME` are looked at. Never creates, follows a link or recurses. Returns
+    `{"removed": [name], "kept": [{"name", "reason"}]}`, both sorted by name.
+    """
+    removed: list[str] = []
+    kept: list[dict] = []
+    try:
+        parent = os.open(state_dir, _DIR_FLAGS)
+    except OSError as exc:
+        LOG.warning("index temporaries not swept: %s: %s", state_dir, exc)
+        return {"removed": removed, "kept": kept}
+    try:
+        for name in sorted(os.listdir(parent)):
+            if not TEMP_NAME.fullmatch(name):
+                continue
+            try:
+                reason = _sweep_dir(parent, name)
+            except OSError as exc:
+                LOG.warning("index temporary %s not swept: %s", name, exc)
+                reason = "remove_failed"
+            if reason is None:
+                removed.append(name)
+                LOG.info("index temporary %s of a dead build removed", name)
+            elif reason != _SKIP:
+                kept.append({"name": name, "reason": reason})
+    finally:
+        os.close(parent)
+    return {"removed": removed, "kept": kept}
 
 
 def ensure(state_dir: Path) -> IndexState:
@@ -343,6 +484,14 @@ def run_index(state_dir: Path) -> dict:
     except sqlite3.Error as exc:
         LOG.error("index failed: %s", exc)
         return board.envelope("error", _line(f"index failed: {exc}"), {})
+    swept = sweep_stale(state_dir)
     verb = "rebuilt" if result.rebuilt else "already current"
-    return board.envelope("success", f"index {verb}: {totals['cards']} card(s)",
-                          {"path": str(result.path), "rebuilt": result.rebuilt, "counts": totals})
+    summary = f"index {verb}: {totals['cards']} card(s)"
+    data = {"path": str(result.path), "rebuilt": result.rebuilt, "counts": totals,
+            "tmp_removed": swept["removed"], "tmp_kept": swept["kept"]}
+    unproven = [item for item in swept["kept"] if item["reason"] != "in_use"]
+    if unproven:
+        summary += (f"; {len(unproven)} temporary dir(s) not removed (advisory: a build caught before its "
+                    f"{OWNER_LOCK} exists also shows no_owner_lock)")
+        return board.envelope("warnings", _line(summary), data)
+    return board.envelope("success", summary, data)

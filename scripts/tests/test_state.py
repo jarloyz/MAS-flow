@@ -245,6 +245,24 @@ class UnlinkIfSameTest(SafePrimitivesCase):
         victim.rmdir()
         self.assertFalse(state.unlink_if_same(victim, old))
 
+    def test_unlink_if_same_with_dir_fd(self):
+        sub = self.dir / "sub"
+        sub.mkdir()
+        target = sub / "victim"
+        target.write_text("a", encoding="utf-8")
+        handle = os.open(sub, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, handle)
+        identity = self.identity(target)
+        self.assertFalse(state.unlink_if_same("victim", (0, 0), dir_fd=handle))
+        self.assertTrue(target.exists())
+        for bad in ("sub/victim", "../outside", ".", "..", ""):
+            self.assertFalse(state.unlink_if_same(bad, identity, dir_fd=handle), bad)
+        self.assertTrue(target.exists())
+        self.assertTrue(state.unlink_if_same("victim", identity, dir_fd=handle))
+        self.assertFalse(target.exists())
+        self.assertFalse(state.unlink_if_same("victim", identity, dir_fd=handle))
+        self.assertEqual(self.outside.read_text(encoding="utf-8"), "keep\n")
+
 
 class EventSafetyTest(SafePrimitivesCase):
     def test_append_refuses_hard_linked_log(self):
