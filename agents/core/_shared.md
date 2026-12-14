@@ -47,6 +47,8 @@ Every agent re-reads the state files on every run, so their size is paid hundred
 
 {{BUDGETS}}
 
+The whole plan, meaning §3 Technical Plan plus all slice specs of a story together, stays within 40 KB next to the per-part caps above.
+
 Read only what your task needs: the front matter, the sections your role names and — for slice work — your slice spec. Never load the whole state directory.
 
 ### Handoff front matter (machine-readable, never remove keys)
