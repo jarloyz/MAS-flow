@@ -61,7 +61,7 @@ Unlike human-oriented methodologies (like Scrum), which use sprints and meetings
 
 1. **AI Orchestrator**: A central agent that reads `handoff.md` and delegates every task to exactly one specialized agent. It never writes code and works with "pointers" instead of raw source code.
 2. **Models think, scripts do**: Git, deterministic checks, the daily full-suite verify, logging and archiving are `masflow.py` commands — seconds, no model, the same result every time.
-3. **Strategic Planning & Tracks**: The `Planner` classifies the change (`fast` / `standard` / `full`), proposes 2-4 scored options and splits anything too big for one story. The Human picks; the track decides how much pipeline the change needs.
+3. **Strategic Planning & Tracks**: The `Planner` classifies the change (`fast` / `standard` / `full`), proposes 2-4 scored options and splits anything too big for one story. The Human picks; the track decides how much pipeline the change needs. `standard` is the default track; `full` is chosen only when a named `standard` criterion fails.
 4. **Pointer-Based Research**: The `Researcher` is the only agent that searches the codebase. It returns file paths and line ranges; executors read only what they need.
 5. **Contract-Level Plans, Slice by Slice**: The Architect splits the story into small slices (max 3-4 files, one layer, one bounded context), each with its own spec file: contracts, files and named tests — not code. All slices commit on one story branch (`masflow/<HU>`).
 6. **Gates Sized by Risk**: The plan is reviewed (architecture and threat model) before any code exists. Every slice gets deterministic checks; only high-risk slices get an audit of their own. The whole story is audited and tested once, in parallel, before an automatic merge.
@@ -109,7 +109,9 @@ The folder must be named `MAS-Flow` and sit at the workspace root: the generated
 4. `python3 MAS-Flow/scripts/masflow.py sync` after any change, `check` to validate (config, prompts and context budgets).
 5. In Claude Code: `/masflow map` to map what already exists, then `/masflow board` and `/masflow <goal or card>`. One session per story; `/masflow verify` at the end of the day; `/masflow stats` to see where the time goes.
 
-Updating the methodology later is just replacing the `MAS-Flow/` folder (or pulling the submodule) and running `sync`: the project's config, agents and state are never overwritten.
+Updating the methodology later is just replacing the `MAS-Flow/` folder (or pulling the submodule) and running `sync`: the project's config, agents and state are never overwritten. The `VERSION` file holds the release number and `CHANGELOG.md` lists what changed in each one.
+
+A project can opt in to running its full suite on every slice (`tests.full_per_slice`, default false); otherwise slices run their own tests and the full suite runs in `verify`.
 
 Runtimes: **Claude Code** — see [Running MAS-Flow with Claude Code](docs/claude_code.md). **OpenCode** — add `"opencode"` to `runtimes` in the config (writes `.opencode/agents/`; models stay in `opencode.json`).
 

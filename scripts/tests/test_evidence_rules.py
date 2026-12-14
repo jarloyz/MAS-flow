@@ -42,6 +42,56 @@ P8_CLAUSES = (
     ("except security remnants of `sev: med` or higher",),
     ("never overrides the shared protocol", "Remnants rule"),
     ("Reverting a security or guardrail control is always a Human decision",),
+    ("cites its evidence or is declared a hypothesis",),
+    ("No card about MAS-Flow is added unless it comes from a measured problem",),
+)
+PRINCIPLE_9 = "### 9. Prove the Whole"
+PRINCIPLE_10 = "### 10. Execution over Opinion"
+P9_CLAUSES = (
+    ("is a hypothesis until it is compared with a single agent at an equal budget", "docs/evidence.md section 1"),
+    ("A vs C experiment",),
+    ("see [docs/evidence.md](docs/evidence.md) section 4",),
+)
+P10_CLAUSES = (
+    ("beats a same-model reader", "sections 2 and 3", "[docs/evidence.md](docs/evidence.md)"),
+    ("Product time counts over pipeline time",),
+    ("This principle removes no gate", "a security or guardrail control is reverted only by the Human"),
+)
+EVIDENCE_TABLE_ROWS = (
+    ("| Pipeline of about 10 LLM roles for code | No evidence",),
+    ("| Guard `code_audit` on high-risk slices |",),
+    ("| Security `threat_model` | Supported",),
+)
+EVIDENCE_SOURCES = (
+    ("Fagan 1976", "https://www.ida.liu.se/~TDDC90/labs/lab-papers/fagan76.pdf"),
+    ("Agentless:", "https://arxiv.org/abs/2407.01489"),
+    ("Anthropic, multi-agent research system:", "https://www.anthropic.com/engineering/multi-agent-research-system"),
+    ("Own measurements (local, not external evidence):",),
+)
+ERRATUM_HEADER = "## 3. code_audit erratum"
+ERRATUM_CLAUSES = (
+    ("`0/46` rejected", "2 returns to the executor"),
+    ("`3 of 50` runs changed the slice result",),
+    ("The discrepancy is unverified", "asserts neither figure"),
+)
+UNVERIFIED_MARKERS = (
+    ("2018 (figures via secondary summary, unverified)",),
+    ("TDD for code generation", "figures from memory, unverified"),
+    ("Huang et al., self-correction", "unverified"),
+)
+README_PINS = (
+    ("`standard` is the default track",),
+    ("`full` is chosen only when a named `standard` criterion fails",),
+    ("A project can opt in to running its full suite on every slice", "`tests.full_per_slice`", "default false"),
+    ("The `VERSION` file holds the release number", "`CHANGELOG.md`"),
+)
+CLAUDE_VERSION_PINS = (
+    ("For a clone", "`git -C MAS-Flow describe --tags`"),
+    ("For a copy", "`cat MAS-Flow/VERSION`"),
+)
+CHANGELOG_ENTRIES = (
+    ("- METHOD-4:",), ("- METHOD-4b:",), ("- METHOD-5:",), ("- METHOD-6:",),
+    ("- Full suite per slice, opt-in", "`tests.full_per_slice`"),
 )
 SECURITY_SLICE = ("**Security slice:**",)
 TRIGGER_NEEDLES = ("`standard` story whose plan touches a security surface", "Security slice")
@@ -74,7 +124,9 @@ class EvidenceRulesTest(unittest.TestCase):
         values = masflow.placeholder_values(ws, agents)
         adapter = masflow.CLAUDE_AGENT_ADAPTER.format(shell="")
         cls.prompts = {name: masflow.full_prompt(agents[name], values, adapter) for name in ("planner", "orchestrator", "security")}
-        cls.docs = {rel: read(rel) for rel in ("docs/protocol.md", "docs/workflow.md", "docs/claude_code.md", "MANIFESTO.md")}
+        cls.docs = {rel: read(rel) for rel in (
+            "docs/protocol.md", "docs/workflow.md", "docs/claude_code.md", "MANIFESTO.md",
+            "README.md", "docs/evidence.md", "VERSION", "CHANGELOG.md")}
 
     def assertPinned(self, text: str, needles: tuple[str, ...], label: str) -> None:
         hits = find(text, needles)
@@ -117,10 +169,59 @@ class EvidenceRulesTest(unittest.TestCase):
     def test_ac5_principle_8_clauses(self):
         text = self.docs["MANIFESTO.md"]
         self.assertEqual(text.count(PRINCIPLE_8[0]), 1)
-        body = text.split(PRINCIPLE_8[0], 1)[1]
+        self.assertEqual(text.count(PRINCIPLE_9), 1)
+        self.assertEqual(text.count(PRINCIPLE_10), 1)
+        self.assertLess(text.index(PRINCIPLE_8[0]), text.index(PRINCIPLE_9))
+        self.assertLess(text.index(PRINCIPLE_9), text.index(PRINCIPLE_10))
+        body = text.split(PRINCIPLE_8[0], 1)[1].split(PRINCIPLE_9, 1)[0]
+        self.assertNotIn("Prove the Whole", body)
         self.assertGreater(text.index(PRINCIPLE_8[0]), text.index("### 7."))
         for needles in P8_CLAUSES:
             self.assertPinned(body, needles, "principle 8")
+
+    def test_method6_principles_9_and_10_cite_evidence_or_declare_hypothesis(self):
+        text = self.docs["MANIFESTO.md"]
+        body9 = text.split(PRINCIPLE_9, 1)[1].split(PRINCIPLE_10, 1)[0]
+        body10 = text.split(PRINCIPLE_10, 1)[1]
+        self.assertTrue(body9.strip())
+        self.assertTrue(body10.strip())
+        for needles in P9_CLAUSES:
+            self.assertPinned(body9, needles, "principle 9")
+        for needles in P10_CLAUSES:
+            self.assertPinned(body10, needles, "principle 10")
+        self.assertNotIn("Product time counts", body9)
+
+    def test_method6_manifesto_principles_1_to_7_unchanged_in_count(self):
+        text = self.docs["MANIFESTO.md"]
+        for n in range(1, 11):
+            self.assertEqual(len(re.findall(rf"^### {n}\. ", text, re.M)), 1, f"principle {n}")
+
+    def test_method6_evidence_doc_table_sources_erratum_and_unverified_markers(self):
+        text = self.docs["docs/evidence.md"]
+        self.assertTrue(text.strip())
+        for needles in EVIDENCE_TABLE_ROWS + EVIDENCE_SOURCES + ERRATUM_CLAUSES + UNVERIFIED_MARKERS:
+            self.assertPinned(text, needles, "evidence")
+        self.assertEqual(text.count(ERRATUM_HEADER), 1)
+        erratum = text.split(ERRATUM_HEADER, 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`0/46`", erratum)
+        self.assertIn("`3 of 50`", erratum)
+        self.assertEqual(find(erratum.replace("asserts neither figure", ""), ERRATUM_CLAUSES[2]), [])
+
+    def test_method6_readme_states_default_track_and_full_suite_opt_in(self):
+        for needles in README_PINS:
+            self.assertPinned(self.docs["README.md"], needles, "README")
+
+    def test_method6_claude_code_doc_states_version_check(self):
+        for needles in CLAUDE_VERSION_PINS:
+            self.assertPinned(self.docs["docs/claude_code.md"], needles, "claude_code")
+
+    def test_method6_version_file_and_changelog_entry(self):
+        self.assertEqual(self.docs["VERSION"], "0.9.0\n")
+        text = self.docs["CHANGELOG.md"]
+        self.assertEqual(len(re.findall(r"^## 0\.9\.0$", text, re.M)), 1)
+        entry = text.split("## 0.9.0", 1)[1]
+        for needles in CHANGELOG_ENTRIES:
+            self.assertPinned(entry, needles, "changelog")
 
     def test_ac6_citations_present_and_cheapest_claim_removed(self):
         for rel in ("MANIFESTO.md", "docs/protocol.md"):
