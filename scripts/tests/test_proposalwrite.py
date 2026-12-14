@@ -132,7 +132,7 @@ class ProposalWriteTest(unittest.TestCase):
         self.assertTrue(result["summary"].isascii(), result["summary"])
 
     def test_cut_never_splits_an_escape(self):
-        key = "é" * 10240
+        key = "a" + "é" * 10240  # the old cut-after-escape ended on a dangling "\xe" for this key
         result = self.run_with(('{"%s": 1, "%s": 2}' % (key, key)).encode("utf-8"))
         self.assertEqual(result["status"], "rejected")
         shown = result["summary"][len("proposal refused: "):]
