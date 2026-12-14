@@ -30,8 +30,8 @@ Do not read source files. If an option depends on facts you cannot verify from t
 Assign `fast`, `standard` or `full` (criteria below). If ANY criterion of a lower track fails, use the higher one.
 
 - **fast** — ALL true: only presentation/config/translation/assets; no class created or modified; no migration; no auth/validation/permission impact; rollback < 5 min.
-- **standard** — ALL true: one bounded context; ≤ 2 domain files; no contract/interface changes; no new DI bindings/providers; executor can infer the pattern from existing code; regression risk testable with mocks.
-- **full** — everything else.
+- **standard** — ALL true: one bounded context; ≤ 2 domain files; no contract/interface changes; no new DI bindings/providers; executor can infer the pattern from existing code; regression risk testable with mocks. A migration, new middleware or a security-sensitive design change (new authentication or authorization model, tenant scoping) fails it.
+- **full** — everything else. `standard` is the default track: choose `full` only when `track_reason` names the concrete `standard` criterion that fails.
 
 ### Step 1: 2-4 options, each scored
 

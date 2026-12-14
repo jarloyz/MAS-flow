@@ -1,0 +1,136 @@
+"""Pins for the evidence rules (METHOD-4): standard by default, threat model on standard security changes, principle 8.
+
+Literal strings only: no network, no URL fetching. Each pin has a deletion proof (R3).
+"""
+from __future__ import annotations
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import masflow  # noqa: E402
+from tests.test_prompts import workspace  # noqa: E402
+
+SENTENCE_SPLIT = re.compile(r"(?<=[.;])\s+")
+ROOT = Path(masflow.__file__).resolve().parents[1]
+
+FAGAN = "https://www.ida.liu.se/~TDDC90/labs/lab-papers/fagan76.pdf"
+BOSSAVIT = "https://leanpub.com/leprechauns/read"
+
+DEFAULT_RULE = ("`standard` is the default track", "choose `full` only when `track_reason` names the concrete `standard` criterion that fails")
+FAILING = ("A migration, new middleware or a security-sensitive design change", "new authentication or authorization model, tenant scoping", "fails it")
+ANY_CRITERION = ("If ANY criterion of a lower track fails, use the higher one.",)
+FROZEN = "`standard` stories run `threat_model` too when the plan touches a security surface"
+ORCH_CLAUSE = (FROZEN, "the `[security]` slice list")
+ORCH_ROW = ("| `standard` |", "`threat_model` if `[security]`")
+PROTO_DEFAULT = ("`standard` is the default track", "names the concrete `standard` criterion that fails")
+PROTO_FAILING = ("A migration, new middleware or a security-sensitive design change", "tenant scoping", "fails it")
+PROTO_SECURITY = ("A `standard` story whose plan touches the `[security]` surface", "also runs `threat_model`")
+PROTO_CONTROLS = ("the orchestrator writes the threat-model required controls into the slice spec and §3", "re-runs `threat_model` on that change", "same `med`/`high` → Human rule")
+WORKFLOW_DEFAULT = ("the default", "`full` only when `track_reason` names the `standard` criterion that fails", "new middleware", "security-sensitive design change")
+WORKFLOW_SECURITY = ("A `standard` story has no design phase", "also runs `threat_model`", "required controls", "re-runs it")
+GATE_STATEMENT = "**Plan review** (guard) and **threat model** (security), in parallel"
+GATE_EXTENT = "`full` track and `standard` when the `[security]` surface is touched"
+PRINCIPLE_8 = ("### 8. Evidence Decides",)
+P8_CLAUSES = (
+    ("Evidence decides, not intuition",),
+    ("if after 5 stories the metric has not improved, the change is reverted",),
+    ("the measured problem it solves, the product workspace where it appeared and the metric that judges it",),
+    ("except security remnants of `sev: med` or higher",),
+    ("never overrides the shared protocol", "Remnants rule"),
+    ("Reverting a security or guardrail control is always a Human decision",),
+)
+
+
+def sentences(text: str) -> list[str]:
+    return [s for line in text.splitlines() for s in SENTENCE_SPLIT.split(line) if s.strip()]
+
+
+def find(text: str, needles: tuple[str, ...]) -> list[str]:
+    """The sentences of `text` that hold every needle."""
+    return [s for s in sentences(text) if all(n in s for n in needles)]
+
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+class EvidenceRulesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        ws = workspace([], ["claude-code"])
+        agents = masflow.resolve_agents(ws)
+        values = masflow.placeholder_values(ws, agents)
+        adapter = masflow.CLAUDE_AGENT_ADAPTER.format(shell="")
+        cls.prompts = {name: masflow.full_prompt(agents[name], values, adapter) for name in ("planner", "orchestrator")}
+        cls.docs = {rel: read(rel) for rel in ("docs/protocol.md", "docs/workflow.md", "docs/claude_code.md", "MANIFESTO.md")}
+
+    def assertPinned(self, text: str, needles: tuple[str, ...], label: str) -> None:
+        hits = find(text, needles)
+        self.assertEqual(len(hits), 1, f"{label}: {needles}")
+        self.assertEqual(find(text.replace(hits[0], ""), needles), [], f"{label}: deletion proof")
+
+    def test_ac1_planner_defaults_to_standard_and_names_failing_criterion(self):
+        text = self.prompts["planner"]
+        self.assertPinned(text, DEFAULT_RULE, "default rule")
+        self.assertPinned(text, FAILING, "failing criteria")
+        self.assertPinned(text, ANY_CRITERION, "any criterion")
+
+    def test_ac2_orchestrator_standard_threat_model_names_security_list(self):
+        text = self.prompts["orchestrator"]
+        self.assertEqual(text.count(FROZEN), 1)
+        phase_rows = [line for line in text.splitlines() if line.startswith("| 3 |")]
+        self.assertEqual(len(phase_rows), 1)
+        self.assertEqual(len(find(phase_rows[0], ORCH_CLAUSE)), 1)
+        self.assertNotIn("the `[security]` slice list", phase_rows[0].replace(ORCH_CLAUSE[1], ""))
+
+    def test_ac3_orchestrator_standard_row_shows_conditional_threat_model(self):
+        rows = [line for line in self.prompts["orchestrator"].splitlines() if line.startswith("| `standard` |")]
+        self.assertEqual(len(rows), 1)
+        for needle in ORCH_ROW:
+            self.assertIn(needle, rows[0])
+        self.assertNotIn(ORCH_ROW[1], rows[0].replace(ORCH_ROW[1], ""))
+
+    def test_ac4_protocol_states_default_and_security_rules(self):
+        text = self.docs["docs/protocol.md"]
+        self.assertPinned(text, PROTO_DEFAULT, "protocol default")
+        self.assertPinned(text, PROTO_FAILING, "protocol failing criteria")
+        self.assertPinned(text, PROTO_SECURITY, "protocol security")
+        self.assertPinned(text, PROTO_CONTROLS, "protocol required controls")
+
+    def test_ac4_workflow_states_default_and_security_rules(self):
+        text = self.docs["docs/workflow.md"]
+        self.assertPinned(text, WORKFLOW_DEFAULT, "workflow default")
+        self.assertPinned(text, WORKFLOW_SECURITY, "workflow security")
+
+    def test_ac5_principle_8_clauses(self):
+        text = self.docs["MANIFESTO.md"]
+        self.assertEqual(text.count(PRINCIPLE_8[0]), 1)
+        body = text.split(PRINCIPLE_8[0], 1)[1]
+        self.assertGreater(text.index(PRINCIPLE_8[0]), text.index("### 7."))
+        for needles in P8_CLAUSES:
+            self.assertPinned(body, needles, "principle 8")
+
+    def test_ac6_citations_present_and_cheapest_claim_removed(self):
+        for rel in ("MANIFESTO.md", "docs/protocol.md"):
+            self.assertIn(FAGAN, self.docs[rel], rel)
+            self.assertIn(BOSSAVIT, self.docs[rel], rel)
+        for rel in ("MANIFESTO.md", "docs/protocol.md", "docs/claude_code.md"):
+            self.assertNotIn("cheapest", self.docs[rel], rel)
+
+    def test_ac6_protocol_gate_statement_stays_and_extends_to_standard(self):
+        text = self.docs["docs/protocol.md"]
+        self.assertEqual(len(find(text, (GATE_STATEMENT, GATE_EXTENT))), 1)
+        self.assertEqual(find(text.replace(GATE_EXTENT, "`full` track"), (GATE_STATEMENT, GATE_EXTENT)), [])
+
+    def test_ac7_pins_fail_without_their_clause(self):
+        text = self.prompts["orchestrator"]
+        self.assertEqual(find(text.replace(ORCH_CLAUSE[1], ""), ORCH_CLAUSE), [])
+        self.assertEqual(find(self.prompts["planner"].replace(DEFAULT_RULE[0], ""), DEFAULT_RULE), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

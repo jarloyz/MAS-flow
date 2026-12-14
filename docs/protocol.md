@@ -93,6 +93,8 @@ No other values exist. Agent-specific detail goes in `data`.
 | `standard` | one bounded context; ≤ 2 domain files; no contract/DI changes; pattern inferable | planner → researcher → one slice cycle → story close → merge → documenter |
 | `full` | anything else | planner → researcher → architect → guard `plan_review` ∥ security `threat_model` → N slice cycles → story close → merge → documenter |
 
+`standard` is the default track: the planner chooses `full` only when `track_reason` names the concrete `standard` criterion that fails. A migration, new middleware or a security-sensitive design change (a new authentication or authorization model, tenant scoping) fails it. A `standard` story whose plan touches the `[security]` surface (the slice list in [`agents/core/_shared.md`](../agents/core/_shared.md)) also runs `threat_model`: the orchestrator writes the threat-model required controls into the slice spec and §3 and re-runs `threat_model` on that change, with the same `med`/`high` → Human rule.
+
 ## 6. Slice cycle and story close
 
 ```
@@ -124,7 +126,7 @@ verify (daily, and before any production deploy): masflow.py verify → verify_l
 ## 7. Quality gates
 
 1. **Option choice** (Human) — the planner presents scored options; nothing is designed before a choice.
-2. **Plan review** (guard) and **threat model** (security), in parallel, `full` track — design errors are cheapest before code exists. The guard also checks that risk marks are honest and that specs describe contracts, not code.
+2. **Plan review** (guard) and **threat model** (security), in parallel, `full` track and `standard` when the `[security]` surface is touched — a shorter loop between a decision and its verification (Fagan 1976, https://www.ida.liu.se/~TDDC90/labs/lab-papers/fagan76.pdf; the "cost of change" curve is contested, Bossavit, https://leanpub.com/leprechauns/read). The guard also checks that risk marks are honest and that specs describe contracts, not code.
    - **Stop rule:** when every plan-review finding is `low` or `info` they go to remnants with no architect round; otherwise the architect makes one revision with all findings, both reviews re-run on its delta, and a second revision happens only while a `blocker` remains. A `med` or `high` still open then goes to handoff §5 and the Human.
 3. **Tiered test gates** — each gate runs once, where it pays (canonical table in [`agents/core/_shared.md`](../agents/core/_shared.md)):
 

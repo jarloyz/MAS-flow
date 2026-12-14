@@ -40,7 +40,7 @@ On a Claude subscription there is no per-token bill, but usage limits drain fast
 | Role / mode | Model | Why |
 |---|---|---|
 | planner, architect | top (`fable`; `opus` where Fable is not available) | One run per story; a wrong option or plan costs every slice after it. |
-| guard `plan_review` (via `mode_models`) | top | One run per story; design and security flaws are cheapest to catch before code exists. |
+| guard `plan_review` (via `mode_models`) | top | One run per story; it shortens the loop between a design decision and its verification. |
 | guard `story_audit` (via `mode_models`, optional) | top or `sonnet` | One run per story over the whole diff, including the AC proof. Move it up if `stats` shows escapes it should have caught. |
 | fixer | top | Rare (only after the retry budget is exhausted) and needs root-cause diagnosis. |
 | security (`threat_model`, `story_audit`) | top | Once or twice per story; adversarial review of the whole diff. Re-audits read only the fix diff. |

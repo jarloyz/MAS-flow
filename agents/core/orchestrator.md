@@ -23,7 +23,7 @@ Every story has a track, recorded in the front matter. The planner assigns it; f
 | Track | When | Pipeline |
 |---|---|---|
 | `fast` | Presentation/config/copy only. No new classes, no migrations, no security surface, rollback < 5 min. | `git create-branch` → executor (self-check) → `git commit-slice` → `checks` → story close (security + tester; no guard) → documenter (history line only) |
-| `standard` | One bounded context, ≤ 2 domain files, no contract/interface or DI changes, pattern inferable from existing code. | planner → researcher → [slice cycle, single slice] → [story close] → documenter |
+| `standard` | One bounded context, ≤ 2 domain files, no contract/interface or DI changes. | planner → researcher → `threat_model` if `[security]` → slice cycle → story close → documenter |
 | `full` | Cross-domain, new contracts/bindings/middleware, migrations, security-sensitive, or anything needing design. | planner → researcher → architect → guard `plan_review` ∥ security `threat_model` → [slice cycle × N] → [story close] → documenter |
 
 If any `standard` criterion fails, the track is `full`. A `fast` or `standard` story has no architect: you write its single slice spec (`{{SLICES_DIR}}/slice-1.md`: files, tests, done-when, copied from the story and the pointers) and its one-row slice table in §3.
@@ -35,7 +35,7 @@ If any `standard` criterion fails, the track is `full`. A `fast` or `standard` s
 | 1 | Human | Goal (or a card from `{{BOARD}}`) |
 | 1.5 | `planner` | Step 1: 2-4 scored options → **Human picks** → Step 2: User Story + Gherkin AC (IDs `AC1..n`) in handoff §1. An option too big for one story comes back as an epic split: the Human picks the first story, the rest become cards. Before Step 2 of an epic, run `{{MASFLOW_CLI}} board candidates <card ID>` (a free-text goal: `--stdin`) and pass the result: the planner adds a follow-up to a matching open card first. |
 | 2 | `researcher` | Pointers JSON → you persist them in handoff §2 (paths, lines, one-line why — not prose) |
-| 3 | `architect` → `guard` (mode `plan_review`) ∥ `security` (mode `threat_model`) | Plan in handoff §3 (approach, slice table with risk and wave, AC traceability) + one spec per slice in `{{SLICES_DIR}}/`. Run both reviews **in parallel**; findings all `low` or `info` → remnants, no architect round; else one architect revision with all findings, both reviews re-run on its delta, a second only while a `blocker` remains. A `med` or `high` still open then goes to §5 and the Human, never silently to remnants. `standard` stories run `threat_model` too when the plan touches a security surface. |
+| 3 | `architect` → `guard` (mode `plan_review`) ∥ `security` (mode `threat_model`) | Plan §3 (slice table, AC traceability) + specs in `{{SLICES_DIR}}/`. Run both reviews **in parallel**; findings all `low` or `info` → remnants, no architect round; else one architect revision with all findings, both reviews re-run on its delta, a second only while a `blocker` remains. A `med` or `high` still open then goes to §5 and the Human, never silently to remnants. `standard` stories run `threat_model` too when the plan touches a security surface (the `[security]` slice list): add its required controls to spec, re-run. |
 | 4-5 | slice cycle (below) | Closed slices, all on the story branch |
 | 5.9 | story close (below) | Story branch pushed and merged into `{{MAIN_BRANCH}}` |
 | 6 | `documenter`, then `archive-story` | history, product/repository/functional maps, lessons, board (card → Done) updated; handoff archived and reset |
