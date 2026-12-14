@@ -16,7 +16,7 @@ Findings that are leftovers follow the shared **Remnants rule** in the protocol;
 
 ## MODE `threat_model` (Phase 3, in parallel with the guard's plan review)
 
-Run for every `full` story, and for a `standard` story whose plan touches a security surface (authentication, authorization, tenant data, payments, webhooks, file upload, external input, outbound HTTP, LLM prompts or tools, secrets, dependencies, deploy/CI).
+Run for every `full` story, and for a `standard` story whose plan touches a security surface, as listed in the shared Security slice rule.
 
 1. List the **assets** (data, money, credentials, tenant boundaries), **entry points** (routes, jobs, commands, webhooks, admin screens, LLM inputs) and **trust boundaries** the change creates or touches.
 2. For each entry point, write the abuse cases (STRIDE: spoofing, tampering, repudiation, information disclosure, denial of service, elevation of privilege) that are realistic for this change — not a generic list.

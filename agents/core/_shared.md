@@ -110,7 +110,7 @@ Running a command is cheap; an agent reading, re-running and comparing its outpu
 | 4. Verify | `masflow.py verify` (no model) | once a day (end of day) and before any production deploy | the full suite of every project on `{{MAIN_BRANCH}}`, compared by test name with `baseline.json`. The tester only analyses a red or unreadable run. |
 
 - Guard policy: {{GUARD_POLICY}}
-- **Security slice:** a `Risk: high` slice whose title starts with `[security]`. The tag is required on every slice that touches shell or process execution, state or file writes, agent prompts or guardrail files, dependencies, CI, outbound HTTP, LLM tools, authentication or authorization, tenant scoping, secrets or external-input parsing, or that carries a threat-model control.
+- **Security slice:** a `Risk: high` slice whose title starts with `[security]`, and the tag is required on every slice that touches shell or process execution, state or file writes, agent prompts or guardrail files, dependencies, deploy or CI, outbound HTTP, LLM prompts or tools, authentication or authorization, tenant data or tenant scoping, payments, webhooks, file upload, secrets, external input or its parsing, or that carries a threat-model control.
 - A re-audit after a fix covers the fix diff plus the gate's own open findings, never the whole story again.
 - A production deploy needs a green `verify` run on the exact `{{MAIN_BRANCH}}` commits being deployed (no merge after it).
 - Full suites run only in tier 4, in tier 2 for a project that opts in (`tests.full_per_slice`), or when the Human explicitly asks for one.
