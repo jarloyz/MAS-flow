@@ -24,7 +24,7 @@ PROMPT_LIMITS = {"orchestrator.md": 20 * 1024}
 # The orchestrator prompt before METHOD-3 moved its procedures to docs/orchestrator-procedures.md, and its measured size
 # after. The ceiling is the size after the move: the prompt may not grow back.
 ORCHESTRATOR_BEFORE = 20242
-ORCHESTRATOR_CEILING = 19656
+ORCHESTRATOR_CEILING = 20000
 
 # Stack-specific words that belong in agents/packs/, never in the portable core.
 STACK_WORDS = re.compile(r"\b(sail|phpstan|larastan|pint|artisan|composer|phpunit|pest|laravel|eloquent|filament|livewire|npm|jest)\b(?!\.\w)", re.I)

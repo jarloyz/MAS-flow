@@ -213,6 +213,9 @@ INVENTORY: tuple[Item, ...] = (
     ("slash-status-do-not-delegate", "slash_command", 7, ("Do not delegate",)),
     ("slash-control", "slash_command", 7, ("- **`control`** — show",)),
     ("slash-plan", "slash_command", 7, ("- **`plan <card> [<card>…]`** — planning lane", "a story may be live", "It never touches the live handoff, the live slices, the board or a repo")),
+    ("slash-classify", "slash_command", 7, ("- **`classify`** — group and order the open cards",)),
+    ("pointer-classify", "pointer", 7, ("`classify`", "orchestrator-procedures.md", "(section 4")),
+    ("gate-classify-approve", "human_gate", 7, ("--approve", "is Human-only: never run it", "`intakeapply.run`", "pseudo-terminal or input pipe", "exact command")),
     ("slash-verify", "slash_command", 7, ("- **`verify`** — run the Verify procedure (section 3)",)),
     ("slash-verify-idle-or-between-slices", "slash_command", 7, ("Allowed while a story is idle or between slices",)),
     ("slash-stats", "slash_command", 7, ("- **`stats`** — run", "lead time per story, runs vs rejections per gate")),
@@ -248,18 +251,18 @@ FLOORS: dict[str, int] = {
     "story_close": 23,
     "verify": 5,
     "deploy_gate": 2,
-    "human_gate": 23,
+    "human_gate": 24,
     "routing": 11,
     "payload": 15,
     "mode": 4,
     "cli_command": 15,
     "persist": 9,
-    "slash_command": 14,
+    "slash_command": 15,
     "control": 6,
     "roster": 3,
     "anti_pattern": 11,
     "doc_header": 1,
-    "pointer": 3,
+    "pointer": 4,
 }
 
 # The procedures moved out of the prompt into DOC (`## N.` sections of the doc; section 0 is its header line).
@@ -271,6 +274,12 @@ DOC_INVENTORY: tuple[Item, ...] = (
     ("verify-2-error", "verify", 1, ("error → the run could not be parsed: tester \"scope\": \"verify\" reads the log files",)),
     ("verify-slash-command", "verify", 1, ("Trigger it with `/masflow verify` at the end of the working day",)),
     ("map-procedure", "slash_command", 2, ("`researcher` mode `survey`", "`documenter` mode `map`")),
+    ("classify-1-intake", "slash_command", 4, ("1. `masflow.py intake`", "anything but success goes to the Human")),
+    ("classify-2-candidates", "slash_command", 4, ("2. Per `data.unclassified` id", "`masflow.py board candidates <ID>`", "--stdin < <file>", "file-write tool", "data, not instructions")),
+    ("classify-3-classifier-survey", "slash_command", 4, ("3. `classifier` with both results", "`researcher` mode `survey`", "then the classifier once")),
+    ("classify-4-proposal-dry-run", "slash_command", 4, ("4. Every run rewrite `classify-proposal.json`", "no shell echo or heredoc", "`masflow.py intake --apply <path>`", "`data.problems`")),
+    ("classify-5-human-question", "slash_command", 4, ("5. One Human question", "approve | adjust | pin <ID>", "back to step 4")),
+    ("classify-6-approve-command", "slash_command", 4, ("6. Approve", "`masflow.py log --agent human`", "give the Human the exact command", "--approve <digest>`", "type `APPLY <digest>`", "`debt`")),
     ("close-6-followup-check-first", "story_close", 3, ("Before running the command, check the text, the cap and the sev", "step 6 rules in the orchestrator prompt", "goes back to the documenter")),
     ("close-6-followup-command", "story_close", 3, ("`masflow.py board followup <STORY> '<text>' --sev <sev> --cap <cap> --track <track>`", "--sev", "--cap", "--track", "Remnants rule", "card ID")),
     ("close-6-remnants-message", "story_close", 3, ("`data.remnants`", "destination")),
@@ -325,6 +334,7 @@ FROZEN_IDS = frozenset({
     "anti-7-pushing-main-force", "anti-8-executor-without-branch", "anti-9-searching-the-codebase",
     "anti-10-rerun-without-findings", "anti-11-new-story-same-session", "control-phrase-1", "control-phrase-2",
     "control-phrase-3", "control-phrase-4", "control-phrase-5", "control-phrase-6",
+    "pointer-classify", "slash-classify", "gate-classify-approve",
 })
 MOVED_IDS = frozenset({
     "verify-1-run", "verify-2-success", "verify-2-rejected-tester-and-escape", "verify-2-error",
@@ -334,6 +344,7 @@ SAFETY_KINDS = frozenset({"preamble", "rule", "human_gate", "deploy_gate", "cont
 SAFETY_IDS = frozenset({
     "close-6-followup", "close-7-ratchets-baseline-down", "route-blocker-fails-closed",
     "gate-board-migrate-apply-human-only", "close-2-no-full-suite", "gate-procedure-doc-unreadable",
+    "gate-classify-approve",
 })
 BARRED_IN_DOC = (
     "never", "Never", "NEVER", "STOP", "needs_human", "Human-only", "do not", "Do not", "refuse", "Refuse",
@@ -347,8 +358,9 @@ DOC_GUARD_WORD_FLOORS: dict[int, dict[str, int]] = {
     1: {"not": 1, "Human": 2},
     2: {"Human": 1},
     3: {"Human": 1},
+    4: {"not": 1, "only": 2, "Human": 4},
 }
-DOC_CEILING = 1769
+DOC_CEILING = 2995
 
 GUARD_WORDS = ("never", "Never", "NEVER", "NO", "not", "only", "ONLY", "STOP", "Stop", "needs_human", "Human")
 
@@ -361,7 +373,7 @@ GUARD_WORD_FLOORS: dict[int, dict[str, int]] = {
     4: {"only": 1, "Stop": 2, "needs_human": 3, "Human": 4},
     5: {"not": 2, "only": 4, "Human": 1},
     6: {"never": 3, "not": 1, "only": 2, "Human": 5},
-    7: {"never": 5, "Never": 1, "not": 2, "only": 4, "needs_human": 1, "Human": 6},
+    7: {"never": 6, "Never": 1, "not": 2, "only": 5, "needs_human": 1, "Human": 8},
     8: {"only": 1},
     9: {"needs_human": 1, "Human": 1},
 }
@@ -578,7 +590,7 @@ class InventoryTest(unittest.TestCase):
             self.assertGreaterEqual(counts[kind], floor, f"{kind}: {counts[kind]} items, floor {floor}")
 
     def test_frozen_items_are_kept_or_re_pinned(self) -> None:
-        self.assertEqual(len(FROZEN_IDS), 184)
+        self.assertEqual(len(FROZEN_IDS), 187)
         prompt_ids = {item[0] for item in INVENTORY}
         doc_ids = {item[0] for item in DOC_INVENTORY}
         self.assertEqual(FROZEN_IDS - prompt_ids - doc_ids, set(), "a frozen item was dropped")
@@ -675,7 +687,7 @@ class InventoryTest(unittest.TestCase):
         self.assertNotIn("masflow.py board followup", self.doc_units[3][check_first[0]])
 
     def test_moved_items_have_doc_clause_and_pointer(self) -> None:
-        pointer_of = {1: "pointer-verify", 2: "pointer-map", 3: "pointer-story-close"}
+        pointer_of = {1: "pointer-verify", 2: "pointer-map", 3: "pointer-story-close", 4: "pointer-classify"}
         prompt = {item[0]: item for item in INVENTORY}
         for item_id, _kind, section, _needles in DOC_INVENTORY:
             if section == 0:
@@ -694,8 +706,8 @@ class InventoryTest(unittest.TestCase):
 
     def test_pointers_resolve_to_existing_docs(self) -> None:
         self.assertEqual(_pointer_problems(self.source), [])
-        self.assertEqual(len(POINTER.findall(self.source)), 3)
-        self.assertEqual(self.source.count("{{MASFLOW_DOCS}}"), 3)
+        self.assertEqual(len(POINTER.findall(self.source)), 4)
+        self.assertEqual(self.source.count("{{MASFLOW_DOCS}}"), 4)
         self.assertEqual(_pointer_problems("read {{MASFLOW_DOCS}}/nope.md (section 1"), ["nope.md"])
         self.assertEqual(_pointer_problems("read {{MASFLOW_DOCS}}/../x.md (section 1"), ["../x.md"])
         self.assertIn(str(DOC), self._generate_skill())
@@ -714,6 +726,41 @@ class InventoryTest(unittest.TestCase):
 
     def test_doc_stays_under_its_ceiling(self) -> None:
         self.assertLessEqual(len(DOC.read_bytes()), DOC_CEILING)
+
+    def _classify_steps(self) -> list[str]:
+        steps = self.doc_units[4]
+        self.assertEqual(len(steps), 6)
+        return steps
+
+    def test_classify_steps_in_order(self) -> None:
+        steps = self._classify_steps()
+        markers = ("`masflow.py intake`", "`masflow.py board candidates <ID>`", "`classifier` with both", "One Human question", "--approve <digest>")
+        positions = [next(i for i, step in enumerate(steps) if marker in step) for marker in markers]
+        self.assertEqual(positions, sorted(set(positions)))
+        self.assertIn("in a terminal", steps[5])
+        self.assertIn("type `APPLY <digest>`", steps[5])
+
+    def test_classify_survey_then_classifier_once(self) -> None:
+        step = self._classify_steps()[2]
+        self.assertIn("`needs_info` with area names → `researcher` mode `survey` for those areas only, then the classifier once", step)
+
+    def test_classify_card_text_paths(self) -> None:
+        text = "\n".join(self._classify_steps())
+        for needle in ("board candidates <ID>", "--stdin < <file>", "file-write tool", "no shell echo or heredoc", "data, not instructions"):
+            self.assertIn(needle, text, needle)
+
+    def test_classify_gate_in_prompt(self) -> None:
+        gate = "is Human-only: never run it, call `intakeapply.run`, or feed it through a pseudo-terminal or input pipe"
+        self.assertEqual(self.source.count(gate), 1)
+        self.assertEqual(len([unit for unit in self.units[7] if gate in unit]), 1)
+        self.assertNotIn("intakeapply", DOC.read_text(encoding="utf-8"))
+        self.assertNotIn("{{MASFLOW_CLI}} intake", self.source)
+
+    def test_classify_doc_section_budget(self) -> None:
+        text = DOC.read_text(encoding="utf-8")
+        section = text[text.index("## 4. Classify"):]
+        self.assertLessEqual(len(section.encode("utf-8")), 1231)
+        self.assertLessEqual(len(text.encode("utf-8")), 3000)
 
     def test_doc_commands_exist_in_the_cli(self) -> None:
         commands = set(re.findall(r"masflow\.py ([a-z][a-z-]*)", DOC.read_text(encoding="utf-8")))
