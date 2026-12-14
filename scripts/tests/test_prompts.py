@@ -21,6 +21,10 @@ CORE = sorted(p for p in masflow.CORE_DIR.glob("*.md"))
 DOCS = [ROOT / "README.md", ROOT / "MANIFESTO.md", *sorted((ROOT / "docs").glob("*.md"))]
 PROMPT_LIMIT = 18 * 1024
 PROMPT_LIMITS = {"orchestrator.md": 20 * 1024}
+# The orchestrator prompt before METHOD-3 moved its procedures to docs/orchestrator-procedures.md, and its measured size
+# after. The ceiling is the size after the move: the prompt may not grow back.
+ORCHESTRATOR_BEFORE = 20242
+ORCHESTRATOR_CEILING = 19656
 
 # Stack-specific words that belong in agents/packs/, never in the portable core.
 STACK_WORDS = re.compile(r"\b(sail|phpstan|larastan|pint|artisan|composer|phpunit|pest|laravel|eloquent|filament|livewire|npm|jest)\b(?!\.\w)", re.I)
@@ -394,6 +398,24 @@ class ProtocolConsistencyTest(unittest.TestCase):
         self.assertEqual(PROMPT_LIMIT, 18432)
         for path in CORE:
             self.assertLess(path.stat().st_size, PROMPT_LIMITS.get(path.name, PROMPT_LIMIT), path.name)
+
+    def test_orchestrator_stays_under_its_ceiling(self):
+        size = (masflow.CORE_DIR / "orchestrator.md").stat().st_size
+        self.assertLessEqual(size, ORCHESTRATOR_CEILING)
+        self.assertLess(ORCHESTRATOR_CEILING, ORCHESTRATOR_BEFORE)
+        self.assertEqual(PROMPT_LIMITS, {"orchestrator.md": 20480})
+
+    def test_board_commands_use_the_cli_form(self):
+        prompt = (masflow.CORE_DIR / "orchestrator.md").read_text(encoding="utf-8")
+        self.assertNotIn("masflow board", prompt)
+        self.assertIsNone(re.search(r"`board (candidates|move|followup|render|add|note|close)", prompt))
+        # candidates, step 6 followup, render --view, and the migrated-board move and followup
+        self.assertEqual(len(re.findall(r"\{\{MASFLOW_CLI\}\} board ", prompt)), 5)
+        doc = (ROOT / "docs" / "orchestrator-procedures.md").read_text(encoding="utf-8")
+        boards = re.findall(r"`([^`]*\bboard (?:candidates|move|followup|render|add|note|close)[^`]*)`", doc)
+        self.assertTrue(boards)
+        for command in boards:
+            self.assertTrue(command.startswith("masflow.py board "), command)
 
 
     def test_protocol_describes_hygiene_runs_ratchet_and_override(self):

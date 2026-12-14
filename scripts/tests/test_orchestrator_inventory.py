@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import masflow  # noqa: E402
 
 SOURCE = masflow.CORE_DIR / "orchestrator.md"
+DOC = masflow.MASFLOW_DIR / "docs" / "orchestrator-procedures.md"
 PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
 SECTION = re.compile(r"^## (\d+)\.")
 TABLE_SEPARATOR = re.compile(r"^\|[\s:|-]+\|$")
@@ -65,7 +66,7 @@ INVENTORY: tuple[Item, ...] = (
     ("phase-2-researcher", "phase", 3, ("| 2 | `researcher` |", "Pointers JSON → you persist them in handoff §2 (paths, lines, one-line why — not prose)")),
     ("phase-3-architect-reviews", "phase", 3, ("| 3 | `architect` → `guard` (mode `plan_review`) ∥ `security` (mode `threat_model`)",)),
     ("phase-3-reviews-in-parallel", "phase", 3, ("Run both reviews **in parallel**",)),
-    ("phase-1.5-board-candidates", "phase", 3, ("`masflow board candidates <card ID>`", "matching open card first")),
+    ("phase-1.5-board-candidates", "phase", 3, ("board candidates <card ID>`", "matching open card first")),
     ("phase-3-low-info-to-remnants", "phase", 3, ("findings all `low` or `info` → remnants, no architect round",)),
     ("phase-3-one-revision-unless-blocker", "phase", 3, ("one architect revision with all findings", "a second only while a `blocker` remains")),
     ("phase-3-reviews-rerun-on-delta", "phase", 3, ("both reviews re-run on its delta",)),
@@ -107,17 +108,13 @@ INVENTORY: tuple[Item, ...] = (
     ("close-5-merge-story", "story_close", 3, ("5. masflow git merge-story", "for each repo touched")),
     ("close-5-validated", "story_close", 3, ("with --validated",)),
     ("close-6-documenter", "story_close", 3, ("6. documenter", "Phase 6, with the merge commits per repo")),
-    ("close-6-followup", "story_close", 3, ("`data.followup`", "board followup", "--cap", "--track", "starts with `-`", "single quote", "backtick", "`$`", "backslash", "newline", "`CAP-<AREA>-<NN>`", "never escape or use double quotes", "card ID", "--sev", "a `sev` that is not exactly `high` or `med`")),
-    ("close-6-remnants-message", "story_close", 3, ("`data.remnants`", "destination")),
+    ("close-6-followup", "story_close", 3, ("`data.followup`", "board followup", "starts with `-`", "single quote", "backtick", "`$`", "backslash", "newline", "`CAP-<AREA>-<NN>`", "never escape or use double quotes", "a `sev` that is not exactly `high` or `med`")),
+    ("pointer-story-close", "pointer", 3, ("`data.followup`", "orchestrator-procedures.md", "(section 3")),
     ("close-7-archive-story", "story_close", 3, ("7. masflow archive-story", "after the documenter succeeded")),
     ("close-7-fresh-session", "story_close", 3, ("the next one should start in a fresh session",)),
     ("close-7-ratchets-baseline-down", "story_close", 3, ("A green run ratchets the baseline down (fixed ids removed, never added); only the Human's accept adds ids",)),
-    # --- verify ---------------------------------------------------------------------------------------------
-    ("verify-1-run", "verify", 3, ("1. masflow verify", "compares failures by name with baseline.json", "No agent")),
-    ("verify-2-success", "verify", 3, ("2. success → report to the Human; nothing else.",)),
-    ("verify-2-rejected-tester-and-escape", "verify", 3, ("rejected → tester \"scope\": \"verify\"", "documenter mode `escape`", "one Escapes entry in lessons.md naming the gate that should have caught it")),
-    ("verify-2-error", "verify", 3, ("error → the run could not be parsed: tester \"scope\": \"verify\" reads the log files",)),
-    ("verify-slash-command", "verify", 3, ("Trigger it with `/masflow verify` at the end of the working day",)),
+    # --- pointers (the procedures themselves are in DOC_INVENTORY) -------------------------------------------
+    ("pointer-verify", "pointer", 3, ("`/masflow verify`", "orchestrator-procedures.md", "(section 1")),
     # --- deploy gate ----------------------------------------------------------------------------------------
     ("deploy-last-line-green", "deploy_gate", 3, ("**Deploy gate:**", "never ask for a production deploy (and tell the Human not to approve one) unless the last line of `verify_log.md` is `green` and its commits equal the", "commits being deployed")),
     ("deploy-merged-after-verify-first", "deploy_gate", 3, ("If a story was merged after it, run `verify` first",)),
@@ -130,6 +127,7 @@ INVENTORY: tuple[Item, ...] = (
     ("gate-red-hygiene-at-story-start", "human_gate", 1, ("Stop and ask the Human (in", "a red `hygiene` at story start")),
     ("gate-red-archive-story", "human_gate", 1, ("Stop and ask the Human (in", "a red `archive-story`")),
     ("gate-retry-budget-exhausted", "human_gate", 1, ("Stop and ask the Human (in", "when a slice exhausts its retry budget")),
+    ("gate-procedure-doc-unreadable", "human_gate", 3, ("a doc a pointer names is missing or not readable", "stop and ask the Human", "never improvise the procedure")),
     ("gate-fixer-rollback-stop", "human_gate", 3, ("Then ask the Human: fixer | rollback-slice | stop",)),
     ("gate-any-doubt-needs-human", "human_gate", 3, ("Any doubt → needs_human",)),
     ("gate-security-needs-human-stop", "human_gate", 3, ("security needs_human (suspected backdoor or guardrail tampering) → STOP, no agent touches the branch until the Human decides",)),
@@ -138,7 +136,7 @@ INVENTORY: tuple[Item, ...] = (
     ("gate-hygiene-accept-human-only", "human_gate", 3, ("`hygiene-accept` and `hygiene-override` are Human-only (terminal + typed count)", "never run them")),
     ("gate-board-text-loss", "human_gate", 3, ("Both also go red on `board_text_loss` or a missing `board_snapshot.json`: a Human gate; never create or edit the snapshot",)),
     ("gate-board-drift-render-view", "human_gate", 3, ("A drift of `board.md` from `cards/` is also `board_text_loss`", "board render --view")),
-    ("gate-verify-rejected-ask-the-human", "human_gate", 3, ("Ask the Human whether to fix it before the next story starts",)),
+    ("gate-verify-rejected-ask-the-human", "human_gate", 3, ("ask the Human whether to fix it before the next story starts",)),
     ("gate-accept-baseline-never-run-it", "human_gate", 3, ("`masflow verify --accept-baseline`", "Never run it on your own")),
     ("gate-fixer-needs-human-back-to-architect", "human_gate", 4, ("`fixer` returning `needs_human` (architectural root cause) means: ask the Human whether to go back to `architect`",)),
     ("gate-not-idle-park-or-continue", "human_gate", 7, ("If the handoff is not idle, ask the Human whether to park the current story",)),
@@ -207,7 +205,8 @@ INVENTORY: tuple[Item, ...] = (
     ("slash-goal-first-run-hygiene", "slash_command", 7, ("FIRST run", "hygiene --json`; decide on the exit code / JSON `status` only: anything but `success` → stop with `needs_human`")),
     ("slash-card-sealed-plan", "slash_command", 7, ("- **`<card ID>` with a sealed plan**", "`plan-check`, then `plan-promote`", "never promote by hand")),
     ("gate-sealed-plan-refusal", "human_gate", 7, ("Any result other than `success` or `warnings`: stop and ask the Human",)),
-    ("slash-map", "slash_command", 7, ("- **`map [project|area]`** — product cartography, no code changes", "`researcher` mode `survey`", "`documenter` mode `map`")),
+    ("slash-map", "slash_command", 7, ("- **`map [project|area]`** — product cartography, no code changes",)),
+    ("pointer-map", "pointer", 7, ("`map [project|area]`", "orchestrator-procedures.md", "(section 2")),
     ("slash-board", "slash_command", 7, ("- **`board`** — show", "suggest the next Ready card")),
     ("slash-next", "slash_command", 7, ("- **`next`** (or no argument)", "If `status` is `awaiting_human`, ask the pending question instead")),
     ("slash-status", "slash_command", 7, ("- **`status`** — report story, capability, track, phase, status, slices (closed/total)",)),
@@ -246,20 +245,110 @@ FLOORS: dict[str, int] = {
     "track": 8,
     "phase": 17,
     "slice_cycle": 14,
-    "story_close": 21,
+    "story_close": 23,
     "verify": 5,
     "deploy_gate": 2,
-    "human_gate": 22,
+    "human_gate": 23,
     "routing": 11,
     "payload": 15,
     "mode": 4,
     "cli_command": 15,
     "persist": 9,
-    "slash_command": 13,
+    "slash_command": 14,
     "control": 6,
     "roster": 3,
     "anti_pattern": 11,
+    "doc_header": 1,
+    "pointer": 3,
 }
+
+# The procedures moved out of the prompt into DOC (`## N.` sections of the doc; section 0 is its header line).
+DOC_INVENTORY: tuple[Item, ...] = (
+    ("doc-header", "doc_header", 0, ("read on demand", "edits to it are `[security]` slices", "runs as the prompt's absolute CLI command")),
+    ("verify-1-run", "verify", 1, ("`masflow.py verify` runs the full suite of every project", "compares failures by name with baseline.json", "No agent")),
+    ("verify-2-success", "verify", 1, ("success → report to the Human; nothing else.",)),
+    ("verify-2-rejected-tester-and-escape", "verify", 1, ("rejected → tester \"scope\": \"verify\"", "documenter mode `escape`", "one Escapes entry in lessons.md naming the gate that should have caught it")),
+    ("verify-2-error", "verify", 1, ("error → the run could not be parsed: tester \"scope\": \"verify\" reads the log files",)),
+    ("verify-slash-command", "verify", 1, ("Trigger it with `/masflow verify` at the end of the working day",)),
+    ("map-procedure", "slash_command", 2, ("`researcher` mode `survey`", "`documenter` mode `map`")),
+    ("close-6-followup-check-first", "story_close", 3, ("Before running the command, check the text, the cap and the sev", "step 6 rules in the orchestrator prompt", "goes back to the documenter")),
+    ("close-6-followup-command", "story_close", 3, ("`masflow.py board followup <STORY> '<text>' --sev <sev> --cap <cap> --track <track>`", "--sev", "--cap", "--track", "Remnants rule", "card ID")),
+    ("close-6-remnants-message", "story_close", 3, ("`data.remnants`", "destination")),
+)
+
+# Literals, never computed from the inventories: a rewrite cannot shrink them by editing the lists above.
+FROZEN_IDS = frozenset({
+    "preamble-never-do-the-work", "rule-1-handoff-first", "rule-2-delegate", "rule-3-one-agent",
+    "rule-4-single-writer", "rule-5-context-isolation", "rule-6-human-gates", "rule-7-budgets", "track-intro",
+    "track-fast-row", "track-fast-security-tester-no-guard", "track-standard-row", "track-full-row",
+    "track-full-plan-review-threat-model", "track-standard-fails-then-full", "track-no-architect-you-write-slice-1",
+    "phase-1-human", "phase-1.5-planner", "phase-1.5-human-picks", "phase-1.5-epic-split", "phase-2-researcher",
+    "phase-3-architect-reviews", "phase-3-reviews-in-parallel", "phase-1.5-board-candidates",
+    "phase-3-low-info-to-remnants", "phase-3-one-revision-unless-blocker", "phase-3-reviews-rerun-on-delta",
+    "phase-3-open-med-high-to-human", "phase-3-standard-threat-model-security-surface", "phase-4-5-slice-cycle",
+    "phase-5.9-story-close", "phase-6-documenter", "phase-6-documenter-then-archive-story", "cycle-1-create-branch",
+    "cycle-1-one-branch-per-story", "cycle-2-researcher", "cycle-3-executor",
+    "cycle-3-red-self-check-not-a-counted-retry", "cycle-4-commit-slice", "cycle-5-checks", "cycle-5-counted-retry",
+    "cycle-6-code-audit-only-when", "cycle-7-close-slice", "cycle-7-two-executor-rounds", "cycle-guard-policy",
+    "cycle-parallel-slices", "cycle-tester-not-per-slice", "close-intro", "close-1-preconditions", "close-2-gates",
+    "close-2-one-message", "close-2-security-every-track", "close-2-guard-standard-and-full", "close-2-no-full-suite",
+    "close-3-fix-slice", "close-3-one-fix-slice-fix-1", "close-3-fix-does-not-count",
+    "close-3-rerun-only-rejecting-gates", "close-3-residual-risks", "close-4-push-branch", "close-5-merge-story",
+    "close-5-validated", "close-6-documenter", "close-6-followup", "close-6-remnants-message",
+    "close-7-archive-story", "close-7-fresh-session", "close-7-ratchets-baseline-down", "verify-1-run",
+    "verify-2-success", "verify-2-rejected-tester-and-escape", "verify-2-error", "verify-slash-command",
+    "deploy-last-line-green", "deploy-merged-after-verify-first", "gate-planner-option-selection",
+    "gate-proposed-ideas", "gate-track-confirmation", "gate-epic-split", "gate-needs-human-or-error",
+    "gate-red-hygiene-at-story-start", "gate-red-archive-story", "gate-retry-budget-exhausted",
+    "gate-fixer-rollback-stop", "gate-any-doubt-needs-human", "gate-security-needs-human-stop",
+    "gate-merge-never-force", "gate-archive-refusal-never-a-retry", "gate-hygiene-accept-human-only",
+    "gate-board-text-loss", "gate-board-drift-render-view", "gate-verify-rejected-ask-the-human",
+    "gate-accept-baseline-never-run-it", "gate-fixer-needs-human-back-to-architect", "gate-not-idle-park-or-continue",
+    "gate-status-awaiting-human", "routing-success", "routing-warnings", "routing-needs-info", "routing-rejected",
+    "route-blocker-fails-closed", "routing-needs-human", "routing-error", "routing-in-scope-med-high-fixed-in-story",
+    "routing-in-scope-budget-spent-needs-human", "routing-low-quick-fix", "routing-fixer-only-after-budget",
+    "payload-no-memory", "payload-task", "payload-mode", "payload-story", "payload-track", "payload-slice",
+    "payload-slice-spec", "payload-project", "payload-branch", "payload-pointers", "payload-files",
+    "payload-acceptance-criteria", "payload-previous-findings", "payload-audit-range",
+    "payload-architecture-sections", "mode-guard", "mode-security", "mode-documenter", "mode-researcher",
+    "cli-status", "cli-log", "cli-git-create-branch", "cli-git-commit-slice", "cli-git-rollback-slice",
+    "cli-git-push-branch", "cli-git-merge-story", "cli-checks", "cli-verify", "cli-hygiene", "cli-archive-story",
+    "cli-stats", "cli-panel", "cli-do-not-log-them-again", "cli-checks-not-configured", "persist-1-log-call",
+    "persist-2-waiting-on-the-human", "persist-3-board", "persist-3-never-move-to-done", "persist-3-board-archive",
+    "persist-3-board-migrated", "gate-board-migrate-apply-human-only", "persist-4-sev-and-remnants",
+    "persist-4-agent-outputs", "slash-goal-or-card", "slash-goal-first-run-hygiene", "slash-card-sealed-plan",
+    "gate-sealed-plan-refusal", "slash-map", "slash-board", "slash-next", "slash-status",
+    "slash-status-do-not-delegate", "slash-control", "slash-plan", "slash-verify",
+    "slash-verify-idle-or-between-slices", "slash-stats", "roster-named-executor", "roster-generic-fallback",
+    "roster-terminal-executor-only", "anti-1-doing-the-work", "anti-2-skipping-gates", "anti-3-delegating-mechanics",
+    "anti-4-hand-editing-state", "anti-5-full-suites-and-deploy", "anti-6-merging-critical",
+    "anti-7-pushing-main-force", "anti-8-executor-without-branch", "anti-9-searching-the-codebase",
+    "anti-10-rerun-without-findings", "anti-11-new-story-same-session", "control-phrase-1", "control-phrase-2",
+    "control-phrase-3", "control-phrase-4", "control-phrase-5", "control-phrase-6",
+})
+MOVED_IDS = frozenset({
+    "verify-1-run", "verify-2-success", "verify-2-rejected-tester-and-escape", "verify-2-error",
+    "verify-slash-command", "close-6-remnants-message",
+})
+SAFETY_KINDS = frozenset({"preamble", "rule", "human_gate", "deploy_gate", "control", "anti_pattern"})
+SAFETY_IDS = frozenset({
+    "close-6-followup", "close-7-ratchets-baseline-down", "route-blocker-fails-closed",
+    "gate-board-migrate-apply-human-only", "close-2-no-full-suite", "gate-procedure-doc-unreadable",
+})
+BARRED_IN_DOC = (
+    "never", "Never", "NEVER", "STOP", "needs_human", "Human-only", "do not", "Do not", "refuse", "Refuse",
+    "only the Human", "Human gate", "Human decision",
+)
+POINTER_TARGET = re.compile(r"[a-z0-9-]+\.md")
+POINTER = re.compile(r"\{\{MASFLOW_DOCS\}\}/(\S+)\s+\(section (\d+)")
+
+# Literal whole-word counts of the doc, per `## N.` section, and its measured size in bytes.
+DOC_GUARD_WORD_FLOORS: dict[int, dict[str, int]] = {
+    1: {"not": 1, "Human": 2},
+    2: {"Human": 1},
+    3: {"Human": 1},
+}
+DOC_CEILING = 1769
 
 GUARD_WORDS = ("never", "Never", "NEVER", "NO", "not", "only", "ONLY", "STOP", "Stop", "needs_human", "Human")
 
@@ -279,7 +368,7 @@ GUARD_WORD_FLOORS: dict[int, dict[str, int]] = {
 
 PLACEHOLDERS = {
     "MASFLOW_CLI", "HUMAN_LANGUAGE", "SLICES_DIR", "BOARD", "MAIN_BRANCH", "BRANCH_PREFIX",
-    "GUARD_POLICY", "PARALLEL_SLICES", "WORKSPACE", "STATE_DIR", "AGENT_ROSTER", "PLANNING_LANE",
+    "GUARD_POLICY", "PARALLEL_SLICES", "WORKSPACE", "STATE_DIR", "AGENT_ROSTER", "PLANNING_LANE", "MASFLOW_DOCS",
 }
 
 
@@ -361,18 +450,18 @@ def _hits(needles: tuple[str, ...], candidates: list[str], loose: bool = False) 
     return [index for index, unit in enumerate(candidates) if all(_hit(needle, unit, loose) for needle in needles)]
 
 
-def _missing(by_section: dict[int, list[str]]) -> list[str]:
-    return [item_id for item_id, _kind, section, needles in INVENTORY if not _hits(needles, by_section.get(section, []))]
+def _missing(by_section: dict[int, list[str]], inventory: tuple[Item, ...] = INVENTORY) -> list[str]:
+    return [item_id for item_id, _kind, section, needles in inventory if not _hits(needles, by_section.get(section, []))]
 
 
-def _ambiguous(by_section: dict[int, list[str]]) -> list[str]:
-    return [item_id for item_id, _kind, section, needles in INVENTORY if len(_hits(needles, by_section.get(section, []))) > 1]
+def _ambiguous(by_section: dict[int, list[str]], inventory: tuple[Item, ...] = INVENTORY) -> list[str]:
+    return [item_id for item_id, _kind, section, needles in inventory if len(_hits(needles, by_section.get(section, []))) > 1]
 
 
-def _unclaimed(by_section: dict[int, list[str]]) -> list[tuple[int, str]]:
+def _unclaimed(by_section: dict[int, list[str]], inventory: tuple[Item, ...] = INVENTORY) -> list[tuple[int, str]]:
     claimed = {
         (section, index)
-        for _id, _kind, section, needles in INVENTORY
+        for _id, _kind, section, needles in inventory
         for index in _hits(needles, by_section.get(section, []))
     }
     return [(section, unit) for section, found in by_section.items() for index, unit in enumerate(found) if (section, index) not in claimed]
@@ -399,13 +488,21 @@ def guard_word_counts(sections: dict[int, list[str]]) -> dict[int, dict[str, int
     return counts
 
 
-def _lost(sections: dict[int, list[str]]) -> list[tuple[int, str]]:
+def _lost(sections: dict[int, list[str]], floors_by_section: dict[int, dict[str, int]] = GUARD_WORD_FLOORS) -> list[tuple[int, str]]:
     counts = guard_word_counts(sections)
     return [
         (section, word)
-        for section, floors in sorted(GUARD_WORD_FLOORS.items())
+        for section, floors in sorted(floors_by_section.items())
         for word, floor in floors.items()
         if counts.get(section, {}).get(word, 0) < floor
+    ]
+
+
+def _pointer_problems(text: str) -> list[str]:
+    docs = masflow.MASFLOW_DIR / "docs"
+    return [
+        target for target, _section in POINTER.findall(text)
+        if not POINTER_TARGET.fullmatch(target) or not (docs / target).is_file()
     ]
 
 
@@ -418,6 +515,7 @@ class InventoryTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.source = SOURCE.read_text(encoding="utf-8")
         cls.units = units(cls.source)
+        cls.doc_units = units(DOC.read_text(encoding="utf-8"))
 
     def _generate_skill(self) -> str:
         with tempfile.TemporaryDirectory() as tmp:
@@ -467,10 +565,10 @@ class InventoryTest(unittest.TestCase):
             self.assertIn(item_id, _missing(reduced), f"{item_id}: deleting its first needle is not reported")
 
     def test_inventory_floors(self) -> None:
-        ids = [item[0] for item in INVENTORY]
-        self.assertEqual(len(ids), len(set(ids)), "item ids must be unique")
+        ids = [item[0] for item in INVENTORY + DOC_INVENTORY]
+        self.assertEqual(len(ids), len(set(ids)), "item ids must be unique across both inventories")
         counts: dict[str, int] = {}
-        for _id, kind, _section, needles in INVENTORY:
+        for _id, kind, _section, needles in INVENTORY + DOC_INVENTORY:
             counts[kind] = counts.get(kind, 0) + 1
             self.assertTrue(needles, f"{_id}: no needles")
             for needle in needles:
@@ -479,6 +577,14 @@ class InventoryTest(unittest.TestCase):
         for kind, floor in FLOORS.items():
             self.assertGreaterEqual(counts[kind], floor, f"{kind}: {counts[kind]} items, floor {floor}")
 
+    def test_frozen_items_are_kept_or_re_pinned(self) -> None:
+        self.assertEqual(len(FROZEN_IDS), 184)
+        prompt_ids = {item[0] for item in INVENTORY}
+        doc_ids = {item[0] for item in DOC_INVENTORY}
+        self.assertEqual(FROZEN_IDS - prompt_ids - doc_ids, set(), "a frozen item was dropped")
+        self.assertEqual((FROZEN_IDS & doc_ids), MOVED_IDS, "only the declared items moved to the doc")
+        self.assertLessEqual(SAFETY_IDS - {"gate-procedure-doc-unreadable"}, FROZEN_IDS)
+
     def test_guard_words_are_not_lost(self) -> None:
         sections = section_lines(self.source)
         self.assertEqual(_lost(sections), [], guard_word_counts(sections))
@@ -486,10 +592,154 @@ class InventoryTest(unittest.TestCase):
             for word in floors:
                 pattern = re.compile(rf"(?<!\w){re.escape(word)}(?!\w)")
                 text = "\n".join(sections[section])
-                self.assertTrue(pattern.search(text), f"floor of {word!r} in section {section} is above the source")
+                present = len(pattern.findall(text))
+                self.assertGreaterEqual(present, floors[word], f"floor of {word!r} in section {section} is above the source")
+                reduced = dict(sections)
+                reduced[section] = pattern.sub("", text, count=present - floors[word] + 1).splitlines()
+                self.assertIn((section, word), _lost(reduced))
+
+    def test_every_doc_item_is_stated_exactly_once(self) -> None:
+        self.assertEqual(_missing(self.doc_units, DOC_INVENTORY), [])
+        self.assertEqual(_ambiguous(self.doc_units, DOC_INVENTORY), [])
+
+    def test_every_doc_unit_is_claimed(self) -> None:
+        self.assertEqual(_unclaimed(self.doc_units, DOC_INVENTORY), [])
+
+    def test_removing_any_doc_unit_is_reported(self) -> None:
+        checked = 0
+        for section, found in self.doc_units.items():
+            for index in range(len(found)):
+                claimers = [
+                    item_id for item_id, _kind, item_section, needles in DOC_INVENTORY
+                    if item_section == section and index in _hits(needles, found)
+                ]
+                self.assertTrue(claimers, f"doc unit {index} of section {section} has no claiming item")
+                reduced = dict(self.doc_units)
+                reduced[section] = found[:index] + found[index + 1:]
+                self.assertTrue(set(claimers) <= set(_missing(reduced, DOC_INVENTORY)), f"removing {found[index][:60]!r} is not reported")
+                checked += 1
+        self.assertGreater(checked, 0)
+
+    def test_removing_any_doc_item_text_is_reported(self) -> None:
+        for item_id, _kind, section, needles in DOC_INVENTORY:
+            found = self.doc_units[section]
+            index = _hits(needles, found)[0]
+            damaged = found[index]
+            while needles[0] in damaged:
+                damaged = damaged.replace(needles[0], "")
+            reduced = dict(self.doc_units)
+            reduced[section] = found[:index] + [damaged] + found[index + 1:]
+            self.assertIn(item_id, _missing(reduced, DOC_INVENTORY), f"{item_id}: deleting its first needle is not reported")
+
+    def test_safety_items_stay_in_the_prompt(self) -> None:
+        for item_id, kind, _section, _needles in DOC_INVENTORY:
+            self.assertNotIn(kind, SAFETY_KINDS, f"{item_id}: a safety kind cannot live in the doc")
+            self.assertNotIn(item_id, SAFETY_IDS, f"{item_id}: a safety item cannot live in the doc")
+        prompt = {item[0]: item for item in INVENTORY}
+        for item_id in SAFETY_IDS:
+            self.assertIn(item_id, prompt, f"{item_id}: not in the prompt inventory")
+            _id, _kind, section, needles = prompt[item_id]
+            self.assertEqual(len(_hits(needles, self.units[section])), 1, f"{item_id}: not stated once in the prompt")
+        for item_id, kind, section, needles in INVENTORY:
+            if kind in SAFETY_KINDS:
+                self.assertEqual(len(_hits(needles, self.units[section])), 1, f"{item_id}: safety item left the prompt")
+
+    def test_doc_holds_no_never_clause(self) -> None:
+        for found in self.doc_units.values():
+            for unit in found:
+                for word in BARRED_IN_DOC:
+                    self.assertIsNone(re.search(rf"(?<!\w){re.escape(word)}(?!\w)", unit), f"{word!r} in a doc unit: {unit[:60]!r}")
+
+    def test_control_and_followup_refusal_stay_in_prompt(self) -> None:
+        control = [line for line in self.source.splitlines() if line.startswith("- **`control`**")]
+        self.assertEqual(len(control), 1)
+        for phrase in CONTROL_PHRASES:
+            self.assertIn(phrase, control[0])
+        self.assertIn("{{MASFLOW_CLI}} panel", control[0])
+        start = self.source.index("6. documenter")
+        step6 = self.source[start:self.source.index("7. masflow archive-story", start)]
+        for pin in (
+            "{{MASFLOW_CLI}} board followup", "Refuse a `text` that starts with `-`", "single quote, backtick, `$`, backslash or newline",
+            "`CAP-<AREA>-<NN>`", "a `sev` that is not exactly `high` or `med`", "never escape or use double quotes",
+        ):
+            self.assertIn(pin, step6, pin)
+
+    def test_doc_header_and_followup_back_reference(self) -> None:
+        self.assertEqual(len(self.doc_units[0]), 1)
+        self.assertNotIn("{{", DOC.read_text(encoding="utf-8"))
+        check_first = _hits(next(item[3] for item in DOC_INVENTORY if item[0] == "close-6-followup-check-first"), self.doc_units[3])
+        command = [index for index, unit in enumerate(self.doc_units[3]) if "masflow.py board followup" in unit]
+        self.assertEqual(len(check_first), 1)
+        self.assertEqual(len(command), 1)
+        self.assertLess(check_first[0], command[0])
+        self.assertNotIn("masflow.py board followup", self.doc_units[3][check_first[0]])
+
+    def test_moved_items_have_doc_clause_and_pointer(self) -> None:
+        pointer_of = {1: "pointer-verify", 2: "pointer-map", 3: "pointer-story-close"}
+        prompt = {item[0]: item for item in INVENTORY}
+        for item_id, _kind, section, _needles in DOC_INVENTORY:
+            if section == 0:
+                continue
+            found = self.doc_units[section]
+            reduced = dict(self.doc_units)
+            reduced[section] = [unit for unit in found if unit not in [found[i] for i in _hits(next(i[3] for i in DOC_INVENTORY if i[0] == item_id), found)]]
+            self.assertIn(item_id, _missing(reduced, DOC_INVENTORY), f"{item_id}: deleting its doc unit is not reported")
+            _pid, _pkind, psection, pneedles = prompt[pointer_of[section]]
+            hits = _hits(pneedles, self.units[psection])
+            self.assertEqual(len(hits), 1, f"{pointer_of[section]}: no pointer unit")
+            reduced_prompt = dict(self.units)
+            reduced_prompt[psection] = [unit for index, unit in enumerate(self.units[psection]) if index not in hits]
+            self.assertIn(pointer_of[section], _missing(reduced_prompt), f"{pointer_of[section]}: deleting the pointer is not reported")
+        self.assertEqual(MOVED_IDS, {i for i in MOVED_IDS if i in {item[0] for item in DOC_INVENTORY}})
+
+    def test_pointers_resolve_to_existing_docs(self) -> None:
+        self.assertEqual(_pointer_problems(self.source), [])
+        self.assertEqual(len(POINTER.findall(self.source)), 3)
+        self.assertEqual(_pointer_problems("read {{MASFLOW_DOCS}}/nope.md (section 1"), ["nope.md"])
+        self.assertEqual(_pointer_problems("read {{MASFLOW_DOCS}}/../x.md (section 1"), ["../x.md"])
+        self.assertIn(str(DOC), self._generate_skill())
+
+    def test_doc_guard_words_are_not_lost(self) -> None:
+        sections = section_lines(DOC.read_text(encoding="utf-8"))
+        self.assertEqual(_lost(sections, DOC_GUARD_WORD_FLOORS), [], guard_word_counts(sections))
+        for section, floors in DOC_GUARD_WORD_FLOORS.items():
+            for word in floors:
+                pattern = re.compile(rf"(?<!\w){re.escape(word)}(?!\w)")
+                text = "\n".join(sections[section])
+                self.assertTrue(pattern.search(text), f"floor of {word!r} in doc section {section} is above the doc")
                 reduced = dict(sections)
                 reduced[section] = pattern.sub("", text, count=1).splitlines()
-                self.assertIn((section, word), _lost(reduced))
+                self.assertIn((section, word), _lost(reduced, DOC_GUARD_WORD_FLOORS))
+
+    def test_doc_stays_under_its_ceiling(self) -> None:
+        self.assertLessEqual(len(DOC.read_bytes()), DOC_CEILING)
+
+    def test_doc_commands_exist_in_the_cli(self) -> None:
+        commands = set(re.findall(r"masflow\.py ([a-z][a-z-]*)", DOC.read_text(encoding="utf-8")))
+        parser_commands = set(re.findall(r'add_parser\("([a-z-]+)"', Path(masflow.__file__).read_text(encoding="utf-8")))
+        self.assertTrue(commands)
+        self.assertLessEqual(commands, parser_commands | {"board"})
+
+    def test_generated_prompts_have_pointers_not_procedures(self) -> None:
+        moved_first_needles = [needles[0] for _id, _kind, _section, needles in DOC_INVENTORY if _id in MOVED_IDS or _id == "map-procedure"]
+        with tempfile.TemporaryDirectory() as tmp:
+            config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
+            config["runtimes"] = ["claude-code", "opencode"]
+            ws = masflow.Workspace(Path(tmp), config)
+            agents = masflow.resolve_agents(ws)
+            values = masflow.placeholder_values(ws, agents)
+            for runtime in config["runtimes"]:
+                masflow.RUNTIMES[runtime](ws, agents, values)
+            self.assertFalse((Path(tmp) / ".claude" / "agents" / "orchestrator.md").exists())
+            generated = {
+                "SKILL.md": (Path(tmp) / ".claude" / "skills" / "masflow" / "SKILL.md").read_text(encoding="utf-8"),
+                "opencode": (Path(tmp) / ".opencode" / "agents" / "orchestrator.md").read_text(encoding="utf-8"),
+            }
+        for name, text in generated.items():
+            self.assertIn(str(DOC), text, name)
+            self.assertNotIn("{{", text, name)
+            for needle in moved_first_needles:
+                self.assertNotIn(needle, text, f"{name}: a moved procedure is still inline")
 
     def test_placeholders_are_unchanged(self) -> None:
         self.assertEqual(set(PLACEHOLDER.findall(self.source)), PLACEHOLDERS)
