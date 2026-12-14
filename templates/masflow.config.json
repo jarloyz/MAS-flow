@@ -111,7 +111,15 @@
         "Bash(*masflow*board*migrate*--apply*)",
         "Edit(/{workspace}/.masflow/cards/**)",
         "Write(/{workspace}/.masflow/cards/**)",
-        "Bash(*masflow*intake*--approve*)"
+        "Bash(*masflow*intake*--approve*)",
+        "Edit(/{workspace}/.masflow/index.sqlite*)",
+        "Write(/{workspace}/.masflow/index.sqlite*)",
+        "Edit(/{workspace}/.masflow/index.sqlite.tmp-*/**)",
+        "Write(/{workspace}/.masflow/index.sqlite.tmp-*/**)",
+        "Edit(/{workspace}/.masflow/.gitignore)",
+        "Write(/{workspace}/.masflow/.gitignore)",
+        "Edit(/{workspace}/.masflow/classify-proposal.json)",
+        "Write(/{workspace}/.masflow/classify-proposal.json)"
       ]
     }
   }

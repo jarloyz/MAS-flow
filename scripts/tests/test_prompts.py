@@ -378,10 +378,16 @@ class ProtocolConsistencyTest(unittest.TestCase):
             "Bash(git reset --hard:*)", "Bash(*masflow*board*migrate*--apply*)",
             "Edit(/{workspace}/.masflow/cards/**)", "Write(/{workspace}/.masflow/cards/**)",
             "Bash(*masflow*intake*--approve*)",
+            "Edit(/{workspace}/.masflow/index.sqlite*)", "Write(/{workspace}/.masflow/index.sqlite*)",
+            "Edit(/{workspace}/.masflow/index.sqlite.tmp-*/**)",
+            "Write(/{workspace}/.masflow/index.sqlite.tmp-*/**)",
+            "Edit(/{workspace}/.masflow/.gitignore)", "Write(/{workspace}/.masflow/.gitignore)",
+            "Edit(/{workspace}/.masflow/classify-proposal.json)",
+            "Write(/{workspace}/.masflow/classify-proposal.json)",
         ]
         config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
         self.assertEqual(len(allow), 21)
-        self.assertEqual(len(deny), 17)
+        self.assertEqual(len(deny), 25)
         self.assertEqual(config["claude_code"]["permissions"]["allow"], allow)
         self.assertEqual(config["claude_code"]["permissions"]["deny"], deny)
         self.assertEqual(config["command_guard"], {"blocked": [], "hint": ""})
