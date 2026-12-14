@@ -62,14 +62,21 @@ P9_CLAUSES = (
     ("see [docs/evidence.md](docs/evidence.md) section 4",),
 )
 P10_CLAUSES = (
-    ("beats a same-model reader", "sections 2 and 3", "[docs/evidence.md](docs/evidence.md)"),
+    ("Review design before code", "with a reviewer on a different model"),
+    ("Verify code by execution",),
+    ("Same-model reading after code pays least", "[docs/evidence.md](docs/evidence.md)"),
     ("Product time counts over pipeline time",),
     ("This principle removes no gate", "a security or guardrail control is reverted only by the Human"),
 )
 EVIDENCE_TABLE_ROWS = (
     ("| Pipeline of about 10 LLM roles for code | No evidence",),
-    ("| Guard `code_audit` on high-risk slices |",),
+    ("| Guard `code_audit` on high-risk slices | Kept on high-risk slices",),
     ("| Security `threat_model` | Supported",),
+    ("| Guard `plan_review` | Supported in product", "46% (79)"),
+    ("| Security `story_audit` | Lowest yield", "a hypothesis to test as a holdout in the pilot", "2% (85)", "0% (31)"),
+    ("## 3b Product-workspace evidence",),
+    ("MASFlow frente a la evidencia.md", "Evidencia de los workspaces de producto"),
+    ("Product `code_audit` catches were logic defects", "not tests that cannot fail"),
 )
 EVIDENCE_SOURCES = (
     ("Fagan 1976", "https://www.ida.liu.se/~TDDC90/labs/lab-papers/fagan76.pdf"),
@@ -81,7 +88,11 @@ ERRATUM_HEADER = "## 3. code_audit erratum"
 ERRATUM_CLAUSES = (
     ("`0/46` rejected", "2 returns to the executor"),
     ("`3 of 50` runs changed the slice result",),
-    ("The discrepancy is unverified", "asserts neither figure"),
+    ("reconciled from `events.jsonl`",),
+    ("There are 62 rows in total", "0 of them with status `rejected`"),
+    ("Through METHOD-4b there are 49 rows and 6 explicit returns to the executor", "all with status `warnings`"),
+    ("the run window differs", "counted by status only"),
+    ("mutation-shaped is withdrawn",),
 )
 UNVERIFIED_MARKERS = (
     ("2018 (figures via secondary summary, unverified)",),
@@ -99,7 +110,7 @@ CLAUDE_VERSION_PINS = (
     ("For a copy", "`cat MAS-Flow/VERSION`"),
 )
 CHANGELOG_ENTRIES = (
-    ("- METHOD-4:",), ("- METHOD-4b:", "one shared list of security surfaces"), ("- METHOD-5:",), ("- METHOD-6:",),
+    ("- METHOD-4:",), ("- METHOD-4b:", "one shared list of security surfaces"), ("- METHOD-5:",), ("- METHOD-6:",), ("- METHOD-7:", "product-workspace evidence"),
     ("- Full suite per slice, opt-in", "`tests.full_per_slice`"),
 )
 SECURITY_SLICE = ("**Security slice:**",)
@@ -221,7 +232,11 @@ class EvidenceRulesTest(unittest.TestCase):
         erratum = text.split(ERRATUM_HEADER, 1)[1].split("\n## ", 1)[0]
         self.assertIn("`0/46`", erratum)
         self.assertIn("`3 of 50`", erratum)
-        self.assertEqual(find(erratum.replace("asserts neither figure", ""), ERRATUM_CLAUSES[2]), [])
+        self.assertNotIn("asserts neither figure", text)
+        self.assertNotIn("The discrepancy is unverified", text)
+        self.assertNotIn("useful findings are mutation-shaped (\"this test cannot fail\")", text)
+        self.assertEqual(text.count("mutation-shaped"), 1)
+        self.assertEqual(find(erratum.replace("62 rows in total", ""), ERRATUM_CLAUSES[3]), [])
 
     def test_method6_readme_states_default_track_and_full_suite_opt_in(self):
         for needles in README_PINS:

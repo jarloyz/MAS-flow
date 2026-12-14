@@ -1,6 +1,6 @@
 # MAS-Flow against the evidence
 
-A condensed English version of an internal report (written 2026-12-13, in Spanish). It keeps evidence apart from inference. Figures marked `(unverified)` were not checked against their primary source or come from secondary summaries or memory. Own measurements come from one workspace, all on MAS-Flow itself, so they are circular. The [Manifesto](../MANIFESTO.md) principles 9 and 10 cite the sections below.
+A condensed English version of an internal report (written 2026-12-13, in Spanish). It keeps evidence apart from inference. Figures marked `(unverified)` were not checked against their primary source or come from secondary summaries or memory. Most own measurements come from one workspace, MAS-Flow itself, so they are circular; section 3b adds two product workspaces. The [Manifesto](../MANIFESTO.md) principles 9 and 10 cite the sections below.
 
 ## 1. Summary
 
@@ -22,12 +22,13 @@ Verdicts are the report's. "Own data" marks own measurements.
 | Product and repository maps as context | Weak | Codebase summaries did not speed up file location; extra context cost 20-23% (arXiv 2602.11988) |
 | Architect: plan before code | Supported as early detection; the "cheaper earlier" multiplier is contradicted | Fagan 1976: 82% detection, 25% saving; the cost curve is folklore (Bossavit) |
 | Small slices (3-4 files, one layer) | Supported | Short uniform cycles (Fucci); 24-line median change at Google (secondary, unverified); CI |
-| Guard `plan_review` | Weak | Early inspection is supported, but same model and 5% rejection (own data) |
+| Guard `plan_review` | Supported in product | Early inspection is supported, and product plans changed 46% (79) in mudrais, 13% (31) in estudio_video and 8% (26) in masflow-dev (section 3b) |
 | Security `threat_model` | Supported | Security does not improve as correctness does (about 45% failures, vendor); 36% own rejections (own data) |
+| Security `story_audit` | Lowest yield, a hypothesis to test as a holdout in the pilot | Changed the result in 2% (85) of mudrais runs and 0% (31) of estudio_video runs, on an expensive model in every story (section 3b) |
 | Executor writes its own tests | Weak | Tests as prompt help, but fail-to-pass tests are hard (23.6% best, TDD-Bench) and self-validation is biased |
 | `checks` per slice = compile only | Weak | Runs no behaviour; the 30 s suite did not run per slice (own data; Machalica) |
-| Guard `code_audit` on high-risk slices | Tiering by risk: supported; same-model reviewer: weak | Pair work pays on complex tasks (Hannay); AI review comments are acted on 0.9-19.2% (secondary, unverified); see section 3 |
-| "Would this test fail?" at `story_audit` | Supported | Detecting mutants predicts detecting real faults; coverage does not (Just 2014; Inozemtseva) |
+| Guard `code_audit` on high-risk slices | Kept on high-risk slices | Tiering by risk is supported (Hannay), and product catches were few but serious logic defects: 4% (202) in mudrais, 6% (87) in estudio_video; AI review comments are acted on 0.9-19.2% (secondary, unverified); see sections 3 and 3b |
+| "Would this test fail?" at `story_audit` | Supported in general, not shown by `code_audit` data | Detecting mutants predicts detecting real faults and coverage does not (Just 2014; Inozemtseva), but product `code_audit` catches were logic defects, so the data do not support it for that gate |
 | Tester with per-change test selection | Supported in principle; failed in practice | Predictive selection halves cost (Machalica); here `related-tests` maps no Python (own data) |
 | Automatic merge on green gates | Supported | Heavy approvals do not cut failures; light review plus tests is better (DORA) |
 | Daily `verify` with the full suite | Supported | Selection plus periodic full suite is the industry pattern; it caught the one escape (own data) |
@@ -49,7 +50,19 @@ The report cites two figures for the guard `code_audit` and does not reconcile t
 - `0/46` rejected, with 2 returns to the executor for a `med` finding (report 64 and 221; table row of section 2).
 - `3 of 50` runs changed the slice result (report 269), after a correction of an earlier claim that the gate never changed a result.
 
-The discrepancy is unverified: this document asserts neither figure. Both are own measurements from `events.jsonl`, and the count differs by status (`rejected` only versus any return to the executor). The report's reading, kept as inference: its useful findings are mutation-shaped ("this test cannot fail").
+The figures below are reconciled from `events.jsonl`, counting the guard `code_audit` rows of masflow-dev. There are 62 rows in total and 0 of them with status `rejected`. Through METHOD-4b there are 49 rows and 6 explicit returns to the executor, all with status `warnings`. The figures differ from the report's because the run window differs and the report counted by status only, while a return to the executor is a `warnings` row with a `med` or `high` finding. The report's reading that useful findings are mutation-shaped is withdrawn: the product catches were logic defects (section 3b).
+
+## 3b Product-workspace evidence
+
+Source: `reports/MASFlow frente a la evidencia.md`, section 2 "Evidencia de los workspaces de producto". It is own analysis of `events.jsonl` in two product workspaces, mudrais and estudio_video, with no control group. A gate counts as changing the result when it rejects or returns the slice for a `med` or `high` finding, by an approximate message classification. Rate of runs that changed the result, with the number of runs in parentheses:
+
+| Gate | mudrais | estudio_video | masflow-dev |
+|---|---|---|---|
+| guard `plan_review` | 46% (79) | 13% (31) | 8% (26) |
+| security `story_audit` | 2% (85) | 0% (31) | 8% (24) |
+| guard `code_audit` | 4% (202) | 6% (87) | 6% (62) |
+
+Product `code_audit` catches were logic defects (a cart button that allowed a double add, a production backup that gave GO with an empty dump, a logger that lost everything in production), not tests that cannot fail. Product `plan_review` changes include design defects such as a wrong variant price and a deploy without a flag, so the 5% of masflow-dev was the exception.
 
 ## 4. What the evidence supports for the whole
 
