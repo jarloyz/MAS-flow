@@ -1,7 +1,8 @@
 """
 MAS-Flow intake apply, read side: reads a classifier proposal, validates it against the open cards and prints a plan.
 
-Nothing here locks, creates or appends anything. The proposal file is untrusted: it is read once (regular file,
+`run` without `approve` locks, creates and appends nothing. With `approve` (the digest of the dry run) and a `confirm`
+callback it writes the plan: every refusal before the first card write leaves the store untouched. The proposal file is untrusted: it is read once (regular file,
 no symlink, size cap, strict UTF-8, no duplicate keys, no NaN) and every value passes the same schema the board
 commands use before it reaches a plan. Card text only leaves as JSON values. `plan` is pure over the bytes it is
 given and the store it loads, so a later writer can re-plan the same bytes against a fresh snapshot.
@@ -14,12 +15,17 @@ import logging
 import os
 import re
 import stat
+from datetime import date
 from pathlib import Path
+from typing import Callable
 
+import board
+import boardcli
 import boardview
 import cardfields
 import cardgraph
 import cardstore
+import state
 from cardstore import CardError, CardStore
 
 LOG = logging.getLogger("masflow.intakeapply")
@@ -42,6 +48,8 @@ _SEPARATOR = " · "
 _NO_PRIO = 10 ** 7
 _NO_AGE = "9999-12-31"
 _EDITABLE = ("inbox", "ready")
+_ECHO_LIMIT = 80
+MERGE_NOTE = "absorbe {card}"
 
 
 class ProposalError(ValueError):
@@ -118,7 +126,7 @@ class _Problems:
         self._seen: set[tuple[str, str, str]] = set()
 
     def add(self, card: str, key: str, cause: str) -> None:
-        self._seen.add((card, key, cause))
+        self._seen.add((card[:_ECHO_LIMIT], key[:_ECHO_LIMIT], cause))
 
     def __bool__(self) -> bool:
         return bool(self._seen)
@@ -468,7 +476,7 @@ def plan(raw: bytes, state_dir: Path, phases: object) -> dict:
         "held": [{"card": card, "by": by} for card, by in sorted(held.items())],
         "changes": {
             "fields": changes_fields,
-            "notes": [{"card": target, "text": f"absorbe {card}"} for card, target in sorted(merges, key=lambda m: (m[1], m[0]))],
+            "notes": [{"card": target, "text": MERGE_NOTE.format(card=card)} for card, target in sorted(merges, key=lambda m: (m[1], m[0]))],
             "merges": [{"card": card, "into": target} for card, target in sorted(merges)],
             "closes": [{"card": card, "evidence": evidence} for card, evidence in sorted(closes)],
         },
@@ -478,8 +486,13 @@ def plan(raw: bytes, state_dir: Path, phases: object) -> dict:
     }
 
 
-def run(state_dir: Path, path: Path, phases: object) -> dict:
-    """Read and validate the proposal at `path`; a dry run that never writes."""
+def _canonical(data: dict) -> str:
+    return json.dumps(data, ensure_ascii=True, sort_keys=True, indent=1)
+
+
+def run(state_dir: Path, path: Path, phases: object, approve: str | None = None,
+        confirm: Callable[[str, str], bool] | None = None) -> dict:
+    """Read and validate the proposal at `path`; a dry run, or with `approve` the confirmed write of the plan."""
     state_dir = Path(state_dir)
     try:
         if not boardview.is_active(state_dir):
@@ -499,6 +512,146 @@ def run(state_dir: Path, path: Path, phases: object) -> dict:
         return _envelope("rejected", f"proposal has {len(data['problems'])} problems", data,
                          f"intake apply: {len(data['problems'])} problems")
     data["path"] = str(Path(path).absolute())
-    LOG.info("intake apply: dry run of proposal %s, %d cards ordered", data["digest"], len(data["order"]))
-    return _envelope("success", f"dry run: {len(data['order'])} cards ordered (digest {data['digest']})", data,
-                     f"intake apply: dry run {data['digest']}")
+    if approve is None:
+        LOG.info("intake apply: dry run of proposal %s, %d cards ordered", data["digest"], len(data["order"]))
+        return _envelope("success", f"dry run: {len(data['order'])} cards ordered (digest {data['digest']})", data,
+                         f"intake apply: dry run {data['digest']}")
+    return _apply(state_dir, raw, data, phases, approve, confirm)
+
+
+# --------------------------------------------------------------------------- writing
+
+def _operations(store: CardStore, data: dict, phases: object, day: str) -> list[dict]:
+    """The ordered board calls of a plan: fields and notes, then the merge notes, then every close."""
+    changes = data["changes"]
+    operations: list[dict] = []
+    touched: dict[str, list[dict]] = {}
+    for change in changes["fields"]:
+        touched.setdefault(change["card"], []).append(change)
+    for card in sorted(touched):
+        for change in touched[card]:
+            if change["old"]:
+                text = f"classified: {change['field']} {change['old']} -> {change['new']}"
+                operations.append({"kind": "note", "card": card, "label": f"note {card}",
+                                   "call": lambda card=card, text=text: board.note(store, card, text, day)})
+            assignment = f"{change['field']}={change['new']}"
+            operations.append({"kind": "field", "card": card, "label": f"set {card} {change['field']}",
+                               "call": lambda card=card, assignment=assignment:
+                               board.set_field(store, card, assignment, day, phases)})
+        operations.append({"kind": "field", "card": card, "label": f"set {card} classified",
+                           "call": lambda card=card: board.set_field(store, card, f"classified={day}", day, phases)})
+    for item in changes["notes"]:
+        operations.append({"kind": "note", "card": item["card"], "label": f"note {item['card']}",
+                           "call": lambda item=item: board.note(store, item["card"], item["text"], day)})
+    for merge in changes["merges"]:
+        operations.append({"kind": "close", "card": merge["card"], "label": f"close {merge['card']}",
+                           "call": lambda merge=merge: board.close(
+                               store, merge["card"], day, evidence=f"merged into {merge['into']}")})
+    for close in changes["closes"]:
+        operations.append({"kind": "close", "card": close["card"], "label": f"close {close['card']}",
+                           "call": lambda close=close: board.close(
+                               store, close["card"], day, evidence=close["evidence"])})
+    return operations
+
+
+def _record(state_dir: Path, status: str, outcome: str, digest: str, applied: dict) -> str | None:
+    """One ASCII `intake_apply` event, after the card locks are released; the error text, or None."""
+    event = {"ts": state.now(), "story": boardcli._story(state_dir), "agent": "masflow", "mode": "intake_apply",
+             "status": status, "outcome": outcome, "digest": digest, "cards": applied["cards"],
+             "fields": applied["fields"], "notes": applied["notes"], "closed": applied["closed"],
+             "message": f"intake_apply: {outcome}"}
+    try:
+        with state.locked(state_dir):
+            state.append_ascii_event(state_dir, event)
+    except Exception as exc:  # the cards are already written: report, never undo
+        LOG.warning("intake apply: event not recorded: %s", exc)
+        return str(exc)
+    return None
+
+
+def _apply(state_dir: Path, raw: bytes, data: dict, phases: object, approve: str,
+           confirm: Callable[[str, str], bool] | None) -> dict:
+    """The confirmed write of a valid plan; `raw` are the bytes the plan came from (the file is never read again)."""
+    digest = data["digest"]
+    if approve != digest:
+        LOG.info("intake apply: approved digest does not match proposal %s", digest)
+        return _envelope("rejected", f"--approve {approve!r} does not match the proposal digest {digest}; "
+                         "nothing was written", data, "intake apply: digest mismatch")
+    if confirm is None:
+        return _envelope("rejected", "intake --apply needs a terminal to confirm; nothing was written", data,
+                         "intake apply: no terminal")
+    question = (f"Apply the classification plan below to the cards? Type exactly APPLY {digest} to proceed. "
+                "Full plan (ASCII-escaped JSON):\n" + _canonical(data))
+    if confirm(f"APPLY {digest}", question) is not True:
+        LOG.info("intake apply: proposal %s not confirmed", digest)
+        return _envelope("rejected", "not confirmed; nothing was written", data, "intake apply: not confirmed")
+    try:
+        state.check_event_log(state_dir)
+    except OSError as exc:
+        return _envelope("error", f"cannot write the audit event, nothing was written: {exc}", {"error": str(exc)},
+                         "intake apply: event log refused")
+    try:
+        again = plan(raw, state_dir, phases)
+    except (ProposalError, CardError, OSError) as exc:
+        LOG.warning("intake apply: re-plan failed: %s", exc)
+        return _envelope("rejected", f"the card store cannot be planned again: {exc}; nothing was written",
+                         {"error": str(exc)}, "intake apply: re-plan failed")
+    if "problems" in again:
+        return _envelope("rejected", "the plan no longer validates (store changed during confirmation); "
+                         "nothing was written", again, "intake apply: re-plan has problems")
+    again["path"] = data["path"]
+    if _canonical(again) != _canonical(data):
+        LOG.warning("intake apply: store changed during confirmation of %s", digest)
+        return _envelope("rejected", "the plan changed during confirmation; nothing was written", data,
+                         "intake apply: changed during confirm")
+
+    day = date.today().isoformat()
+    store = CardStore(state_dir / boardview.CARDS_DIR)
+    try:
+        before = boardview.expected(state_dir)
+    except (ValueError, CardError, OSError) as exc:
+        LOG.warning("intake apply: board view unreadable: %s", exc)
+        return _envelope("needs_human", f"cannot render the board view, nothing was written: {exc}",
+                         {"error": str(exc)}, "intake apply: view unreadable")
+    operations = _operations(store, data, phases, day)
+    cards: set[str] = set()
+    closed: list[str] = []
+    counts = {"field": 0, "note": 0}
+    failure: str | None = None
+    done = 0
+    for operation in operations:
+        result = operation["call"]()
+        if result["status"] != "success":
+            failure = f"{operation['label']}: {result['summary']}"
+            break
+        done += 1
+        cards.add(operation["card"])
+        if operation["kind"] == "close":
+            closed.extend(item for item in result["data"]["closed"] if item not in closed)
+            cards.update(result["data"]["closed"])
+        else:
+            counts[operation["kind"]] += 1
+    applied = {"cards": sorted(cards), "fields": counts["field"], "notes": counts["note"], "closed": closed}
+    outcome = "applied" if failure is None else "partial"
+    data["applied"] = applied
+    problems: list[str] = []
+    if done:
+        try:
+            boardview.regenerate(state_dir, before)
+        except (ValueError, CardError, OSError) as exc:
+            LOG.warning("intake apply: view not regenerated: %s", exc)
+            problems.append(f"view not regenerated: {exc}")
+        error = _record(state_dir, "success" if failure is None else "needs_human", outcome, digest, applied)
+        if error:
+            problems.append(f"audit event not recorded: {error}")
+    LOG.info("intake apply: %s, proposal %s, %d operations of %d", outcome, digest, done, len(operations))
+    if failure is not None:
+        data["pending"] = [operation["label"] for operation in operations[done:]]
+        data["outcome"] = outcome
+        return _envelope("needs_human", f"intake apply stopped half-way at {failure}; applied {done} of "
+                         f"{len(operations)} operations" + "".join(f"; {item}" for item in problems), data,
+                         f"intake apply: partial {done}/{len(operations)}")
+    if problems:
+        return _envelope("warnings", f"applied {done} operations (digest {digest}); " + "; ".join(problems), data,
+                         f"intake apply: applied {digest} with warnings")
+    return _envelope("success", f"applied {done} operations (digest {digest})", data, f"intake apply: applied {digest}")
