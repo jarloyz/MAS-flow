@@ -43,6 +43,14 @@ P8_CLAUSES = (
     ("never overrides the shared protocol", "Remnants rule"),
     ("Reverting a security or guardrail control is always a Human decision",),
 )
+SECURITY_SLICE = ("**Security slice:**",)
+TRIGGER_NEEDLES = ("`standard` story whose plan touches a security surface", "Security slice")
+CANONICAL_PHRASES = (
+    "tenant data", "external input", "LLM prompts", "payments", "webhooks", "file upload", "outbound HTTP",
+    "secrets", "dependencies", "deploy or CI", "authentication", "authorization",
+)
+CANONICAL_TERMS = ("tenant data", "external input", "LLM prompts", "payments", "webhooks", "file upload", "outbound HTTP",
+                   "secrets", "dependencies", "deploy", "CI", "authentication", "authorization")
 
 
 def sentences(text: str) -> list[str]:
@@ -65,7 +73,7 @@ class EvidenceRulesTest(unittest.TestCase):
         agents = masflow.resolve_agents(ws)
         values = masflow.placeholder_values(ws, agents)
         adapter = masflow.CLAUDE_AGENT_ADAPTER.format(shell="")
-        cls.prompts = {name: masflow.full_prompt(agents[name], values, adapter) for name in ("planner", "orchestrator")}
+        cls.prompts = {name: masflow.full_prompt(agents[name], values, adapter) for name in ("planner", "orchestrator", "security")}
         cls.docs = {rel: read(rel) for rel in ("docs/protocol.md", "docs/workflow.md", "docs/claude_code.md", "MANIFESTO.md")}
 
     def assertPinned(self, text: str, needles: tuple[str, ...], label: str) -> None:
@@ -130,6 +138,33 @@ class EvidenceRulesTest(unittest.TestCase):
         text = self.prompts["orchestrator"]
         self.assertEqual(find(text.replace(ORCH_CLAUSE[1], ""), ORCH_CLAUSE), [])
         self.assertEqual(find(self.prompts["planner"].replace(DEFAULT_RULE[0], ""), DEFAULT_RULE), [])
+
+    def test_security_surface_list_has_one_canonical_home(self):
+        text = self.prompts["security"]
+        clause = find(text, SECURITY_SLICE)
+        self.assertEqual(len(clause), 1, "one Security slice sentence")
+        for term in ("payments", "webhooks", "file upload", "deploy"):
+            self.assertPinned(text, SECURITY_SLICE + (term,), f"canonical term {term}")
+        for phrase in CANONICAL_PHRASES:
+            self.assertIn(phrase, clause[0], f"full phrase {phrase}")
+
+    def test_security_trigger_points_at_the_slice_rule(self):
+        text = self.prompts["security"]
+        self.assertPinned(text, TRIGGER_NEEDLES, "threat_model trigger")
+        self.assertIn("**Security slice:**", text)
+        self.assertEqual(len(find(text, SECURITY_SLICE)), 1, "pointer resolves")
+
+    def test_security_trigger_does_not_enumerate_surfaces(self):
+        text = self.prompts["security"]
+        hits = find(text, TRIGGER_NEEDLES)
+        self.assertEqual(len(hits), 1)
+        self.assertNotIn("(", hits[0])
+        for term in CANONICAL_TERMS:
+            self.assertNotIn(term, hits[0], f"trigger enumerates {term}")
+        regressed = text.replace(hits[0], hits[0].rstrip(".") + " (authentication, payments, webhooks).")
+        regressed_hits = find(regressed, TRIGGER_NEEDLES)
+        self.assertEqual(len(regressed_hits), 1)
+        self.assertTrue("(" in regressed_hits[0] or any(t in regressed_hits[0] for t in CANONICAL_TERMS), "synthetic proof")
 
 
 if __name__ == "__main__":
