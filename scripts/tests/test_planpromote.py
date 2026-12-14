@@ -321,6 +321,19 @@ class RefusalTest(PromoteCase):
             self.assertEqual("warnings", self.check(record=True, by="alice")[1]["status"])
             self.promoted()
 
+    def test_promote_refuses_after_card_note(self) -> None:
+        self.sealed_plan(THREE)
+        self.assertEqual("fresh", self.check()[1]["data"]["result"])
+        live = (self.state / "handoff.md").read_bytes()
+        text = self.board.read_text(encoding="utf-8")
+        self.board.write_text(text.replace("the planned story · track: full\n",
+                                           "the planned story · track: full\n  - a note after the seal\n"),
+                              encoding="utf-8")
+        self.refused("plan file card changed after the seal")
+        self.assertEqual(live, (self.state / "handoff.md").read_bytes())
+        self.assertFalse((self.state / "slices").exists())
+        self.assertEqual([], self.promote_events())
+
     def test_missing_or_outdated_check_is_refused(self) -> None:
         self.sealed_plan()
         with self.subTest("no check at all"):
@@ -367,8 +380,11 @@ class RefusalTest(PromoteCase):
     def test_invalid_sealed_plan_is_refused(self) -> None:
         self.ready()
         with self.subTest("fingerprint version"):
-            self.rewrite_fingerprint(sealed_tests.edit(lambda data: data.update(version=2)))
-            self.refused("version must be 1", code=1, status="error")
+            self.rewrite_fingerprint(sealed_tests.edit(lambda data: data.update(version=3)))
+            self.refused("version must be 2", code=1, status="error")
+        with self.subTest("fingerprint version 1"):
+            self.rewrite_fingerprint(sealed_tests.edit(lambda data: (data.update(version=1), data.pop("card"))))
+            self.refused("version 1 was sealed before card digests", code=1, status="error")
         with self.subTest("no seal event of the fingerprint"):
             self.rewrite_fingerprint(lambda text: text + " ", with_event=False)
             self.refused("differs from the last plan_seal event", code=1, status="error")

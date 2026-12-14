@@ -211,19 +211,27 @@ def locked(state_dir: Path) -> Iterator[tuple[int, int]]:
         os.close(descriptor)
 
 
-def unlink_if_same(path: Path, identity: tuple[int, int]) -> bool:
+def unlink_if_same(path: Path | str, identity: tuple[int, int], *, dir_fd: int | None = None) -> bool:
     """Remove `path` only when it is a regular file or a symlink whose own lstat `(st_dev, st_ino)` is `identity`.
 
     A symlink is removed as a link, never its target. Missing, another type or another inode: False and nothing
-    removed. OSError propagates. A residual window remains between the lstat and the unlink.
+    removed. OSError propagates. A residual window remains between the lstat and the unlink. With `dir_fd`, `path` is
+    a bare name looked up under that directory handle; a name with a separator, `.` or `..` is refused (False).
     """
+    if dir_fd is not None:
+        name = str(path)
+        if not name or os.sep in name or name in (".", ".."):
+            return False
     try:
-        info = os.lstat(path)
+        info = os.lstat(path, dir_fd=dir_fd) if dir_fd is not None else os.lstat(path)
     except FileNotFoundError:
         return False
     if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)) or (info.st_dev, info.st_ino) != identity:
         return False
-    Path(path).unlink()
+    if dir_fd is not None:
+        os.unlink(path, dir_fd=dir_fd)
+    else:
+        Path(path).unlink()
     return True
 
 

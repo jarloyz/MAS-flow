@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import fcntl
 import os
+import signal
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cardindex  # noqa: E402
+import state  # noqa: E402
 from cardstore import CardStore  # noqa: E402
 
 
@@ -229,7 +233,7 @@ class FailureTest(IndexCase):
 
         def opening(path, flags, *args, **kwargs):
             descriptor = real_open(path, flags, *args, **kwargs)
-            if cardindex.TEMP_PREFIX in str(path):
+            if cardindex.TEMP_PREFIX in str(path) and str(path).endswith(cardindex.INDEX_NAME):
                 created[descriptor] = Path(path)
             return descriptor
 
@@ -328,6 +332,190 @@ class FailureTest(IndexCase):
                 self.assertEqual(result["status"], "needs_human")
                 self.assertIn("not migrated", result["summary"])
                 self.assertEqual(snapshot(tmp), before)
+
+
+SCRIPTS = str(Path(__file__).resolve().parents[1])
+HOLDER = (
+    "import sys, time\n"
+    f"sys.path.insert(0, {SCRIPTS!r})\n"
+    "import state\n"
+    "from pathlib import Path\n"
+    "tmp = Path(sys.argv[1])\n"
+    "with state.locked(tmp):\n"
+    "    (tmp / 'index.sqlite').write_bytes(b'partial build')\n"
+    "    print('ready', flush=True)\n"
+    "    time.sleep(120)\n"
+)
+
+
+class SweepCase(IndexCase):
+    TMP_NAME = "index.sqlite.tmp-abcd1234"
+
+    def make_tmp(self, name: str | None = None) -> Path:
+        path = self.state / (name or self.TMP_NAME)
+        path.mkdir(mode=0o700)
+        return path
+
+    def start_holder(self, tmp: Path) -> subprocess.Popen:
+        process = subprocess.Popen([sys.executable, "-c", HOLDER, str(tmp)], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(self.stop, process)
+        self.assertEqual(process.stdout.readline().strip(), "ready")
+        return process
+
+    @staticmethod
+    def stop(process: subprocess.Popen) -> None:
+        if process.poll() is None:
+            process.send_signal(signal.SIGKILL)
+        process.wait()
+
+    def kept(self, result: dict) -> dict:
+        return {item["name"]: item["reason"] for item in result["data"]["tmp_kept"]}
+
+
+class SweepTest(SweepCase):
+    def test_probe_flock_conflicts_across_descriptors(self):
+        path = self.root / "probe.lock"
+        path.write_bytes(b"")
+        first = os.open(path, os.O_RDONLY)
+        second = os.open(path, os.O_RDONLY)
+        try:
+            fcntl.flock(first, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.close(first)
+            first = -1
+            fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            for descriptor in (first, second):
+                if descriptor >= 0:
+                    os.close(descriptor)
+
+    def test_index_removes_tmp_of_killed_build(self):
+        self.add("C-1")
+        tmp = self.make_tmp()
+        process = self.start_holder(tmp)
+        self.assertEqual(sorted(os.listdir(tmp)), [".lock", "index.sqlite"])
+        process.send_signal(signal.SIGKILL)
+        process.wait()
+        result = cardindex.run_index(self.state)
+        self.assertEqual(result["status"], "success")
+        self.assertFalse(tmp.exists())
+        self.assertEqual(result["data"]["tmp_removed"], [self.TMP_NAME])
+        self.assertEqual(result["data"]["tmp_kept"], [])
+        self.assertEqual(cardindex.counts(self.index)["cards"], 1)
+
+    def test_index_keeps_tmp_of_running_build(self):
+        self.add("C-1")
+        tmp = self.make_tmp()
+        self.start_holder(tmp)
+        before = snapshot(tmp)
+        result = cardindex.run_index(self.state)
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(snapshot(tmp), before)
+        self.assertEqual(self.kept(result), {self.TMP_NAME: "in_use"})
+        self.assertEqual(result["data"]["tmp_removed"], [])
+
+    def test_index_ignores_symlink_and_foreign_names(self):
+        self.add("C-1")
+        outside = self.root / "outside_dir"
+        outside.mkdir()
+        (outside / ".lock").write_bytes(b"")
+        (outside / "index.sqlite").write_bytes(b"keep")
+        before = snapshot(outside)
+        os.symlink(outside, self.state / self.TMP_NAME)
+        foreign = self.state / "index.sqlite.tmp-zz"
+        foreign.mkdir()
+        result = cardindex.run_index(self.state)
+        self.assertEqual(self.kept(result), {self.TMP_NAME: "not_a_directory"})
+        self.assertEqual(snapshot(outside), before)
+        self.assertTrue(foreign.is_dir())
+        self.assertNotIn("index.sqlite.tmp-zz", str(result["data"]))
+        self.assertEqual(result["status"], "warnings")
+
+    def test_index_reports_unproven_tmp(self):
+        self.add("C-1")
+        bare = self.make_tmp("index.sqlite.tmp-aaaaaaaa")
+        (bare / "index.sqlite").write_bytes(b"x")
+        extra = self.make_tmp("index.sqlite.tmp-bbbbbbbb")
+        (extra / ".lock").write_bytes(b"")
+        (extra / "other.txt").write_bytes(b"y")
+        before = (snapshot(bare), snapshot(extra))
+        result = cardindex.run_index(self.state)
+        self.assertEqual(self.kept(result), {"index.sqlite.tmp-aaaaaaaa": "no_owner_lock",
+                                             "index.sqlite.tmp-bbbbbbbb": "unexpected_entry"})
+        self.assertEqual((snapshot(bare), snapshot(extra)), before)
+        self.assertEqual(result["status"], "warnings")
+        self.assertIn("advisory", result["summary"])
+
+    def test_owner_lock_symlink_or_hard_link_kept(self):
+        self.add("C-1")
+        outside = self.outside()
+        linked = self.make_tmp("index.sqlite.tmp-aaaaaaaa")
+        os.symlink(outside, linked / ".lock")
+        hard = self.make_tmp("index.sqlite.tmp-bbbbbbbb")
+        os.link(outside, hard / ".lock")
+        nlink = os.stat(outside).st_nlink
+        result = cardindex.run_index(self.state)
+        self.assertEqual(self.kept(result), {"index.sqlite.tmp-aaaaaaaa": "unsafe_owner_lock",
+                                             "index.sqlite.tmp-bbbbbbbb": "unsafe_owner_lock"})
+        self.assertEqual(outside.read_bytes(), b"outside")
+        self.assertEqual(os.stat(outside).st_nlink, nlink)
+        self.assertTrue((linked / ".lock").is_symlink())
+        self.assertTrue((hard / ".lock").exists())
+
+    def test_build_holds_owner_lock_and_leaves_no_tmp(self):
+        self.add("C-1")
+        probes: list[bool] = []
+        real = cardindex._build_in
+
+        def probing(tmp, *args):
+            descriptor = os.open(tmp / ".lock", os.O_RDONLY)
+            try:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    probes.append(False)
+                except BlockingIOError:
+                    probes.append(True)
+            finally:
+                os.close(descriptor)
+            return real(tmp, *args)
+
+        with mock.patch.object(cardindex, "_build_in", side_effect=probing):
+            result = cardindex.run_index(self.state)
+        self.assertEqual(probes, [True])
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(self.temps(), [])
+
+    def test_sweep_between_open_and_flock_makes_build_refuse(self):
+        self.add("C-1")
+        cardindex.ensure(self.state)
+        old = self.index.read_bytes()
+        self.add("C-1", title="changed")
+        real = fcntl.flock
+        swept: list[dict] = []
+
+        def racing(descriptor, operation):
+            if operation == fcntl.LOCK_EX and not swept:
+                swept.append(cardindex.sweep_stale(self.state))
+            return real(descriptor, operation)
+
+        with mock.patch.object(state.fcntl, "flock", side_effect=racing):
+            result = cardindex.run_index(self.state)
+        self.assertEqual(len(swept[0]["removed"]), 1)
+        self.assertEqual(result["status"], "needs_human")
+        self.assertEqual(self.index.read_bytes(), old)
+        self.assertEqual(self.temps(), [])
+
+    def test_refusal_sweeps_nothing(self):
+        shutil_tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, shutil_tmp)
+        dead = shutil_tmp / self.TMP_NAME
+        dead.mkdir()
+        (dead / ".lock").write_bytes(b"")
+        result = cardindex.run_index(shutil_tmp)
+        self.assertEqual(result["status"], "needs_human")
+        self.assertTrue((dead / ".lock").exists())
 
 
 if __name__ == "__main__":

@@ -163,6 +163,28 @@ class BoardWiringTest(unittest.TestCase):
         self.assertFalse(fnmatch.fnmatchcase(base, body))
         self.assertFalse(fnmatch.fnmatchcase("python3 /x/MAS-Flow/scripts/masflow.py board render", body))
 
+    def test_template_and_sync_deny_state_protections(self):
+        paths = ["index.sqlite*", "index.sqlite.tmp-*/**", ".gitignore", "classify-proposal.json"]
+        literals = [f"{tool}(/{{workspace}}/.masflow/{path})" for path in paths for tool in ("Edit", "Write")]
+        self.assertEqual(len(literals), 8)
+        deny = self.config["claude_code"]["permissions"]["deny"]
+        for literal in literals:
+            self.assertIn(literal, deny)
+        expanded = [literal.replace("{workspace}", str(self.root)) for literal in literals]
+        self.assertIn(f"Edit(/{self.root}/.masflow/index.sqlite*)", expanded)
+        masflow.write_claude_settings(masflow.Workspace(self.root, self.config))
+        settings = self.root / ".claude" / "settings.json"
+        written = json.loads(settings.read_text(encoding="utf-8"))["permissions"]["deny"]
+        for rule in expanded:
+            self.assertIn(rule, written)
+        dropped = json.loads(json.dumps(self.config))
+        dropped["claude_code"]["permissions"]["deny"].remove(literals[0])
+        other = self.root / "other"
+        other.mkdir()
+        masflow.write_claude_settings(masflow.Workspace(other, dropped))
+        written = json.loads((other / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+        self.assertNotIn(expanded[0].replace(str(self.root), str(other)), written)
+
     def test_board_passes_human_confirms(self):
         seen = {}
 
