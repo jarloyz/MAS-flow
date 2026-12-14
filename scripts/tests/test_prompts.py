@@ -377,10 +377,11 @@ class ProtocolConsistencyTest(unittest.TestCase):
             "Write(/{workspace}/.masflow/prepared/*/fingerprint.json)", "Bash(git push --force:*)",
             "Bash(git reset --hard:*)", "Bash(*masflow*board*migrate*--apply*)",
             "Edit(/{workspace}/.masflow/cards/**)", "Write(/{workspace}/.masflow/cards/**)",
+            "Bash(*masflow*intake*--approve*)",
         ]
         config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
         self.assertEqual(len(allow), 21)
-        self.assertEqual(len(deny), 16)
+        self.assertEqual(len(deny), 17)
         self.assertEqual(config["claude_code"]["permissions"]["allow"], allow)
         self.assertEqual(config["claude_code"]["permissions"]["deny"], deny)
         self.assertEqual(config["command_guard"], {"blocked": [], "hint": ""})

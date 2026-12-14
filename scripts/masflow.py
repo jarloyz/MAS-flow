@@ -1630,14 +1630,26 @@ def cmd_board(ws: Workspace, args: argparse.Namespace) -> None:
 
 
 def cmd_intake(ws: Workspace, args: argparse.Namespace) -> None:
+    apply_path = getattr(args, "apply", None)
+    approve = getattr(args, "approve", None)
+    if approve is not None and apply_path is None:
+        emit({"agent": "masflow", "status": "rejected", "summary": "--approve needs --apply PROPOSAL",
+              "data": {}, "handoff_log": "intake: --approve without --apply"})
+        return
     try:
         import intake
+        if apply_path is not None:
+            import intakeapply
     except Exception as exc:  # noqa: BLE001 - any import-time failure is reported for `intake` only
         emit({"agent": "masflow", "status": "error", "summary": f"intake module cannot be imported: {exc}",
               "data": {}, "handoff_log": "intake: module import failed"})
         return
     projects = [(p["name"], ws.project_path(p)) for p in ws.config.get("projects", [])
                 if isinstance(p, dict) and isinstance(p.get("name"), str)]
+    if apply_path is not None:
+        emit(intakeapply.run(ws.state_dir, apply_path, ws.config.get("phases"), approve=approve,
+                             confirm=human_confirms), ascii_only=True)
+        return
     emit(intake.run(ws.state_dir, projects))
 
 
@@ -1739,8 +1751,11 @@ def main() -> None:
     panel_form.add_argument("--json", action="store_true", help="one JSON document")
     panel_form.add_argument("--compact", action="store_true", help="at most 25 lines / 2048 bytes, for a session start")
     panel_form.add_argument("--line", action="store_true", help="one line")
-    sub.add_parser("intake", help="read-only card report for the classifier: fields, graph, cycles, overlaps, stale footprints",
-                   allow_abbrev=False)
+    intake_parser = sub.add_parser(
+        "intake", help="card report for the classifier (fields, graph, cycles, overlaps, stale footprints), or "
+        "dry run / confirmed apply of a classifier proposal", allow_abbrev=False)
+    intake_parser.add_argument("--apply", type=Path, metavar="PROPOSAL", help="dry run of a classifier proposal file")
+    intake_parser.add_argument("--approve", metavar="DIGEST", help="with --apply: write the plan after Human confirmation")
     try:
         _load_boardcli().register(sub)
     except Exception:  # noqa: BLE001 - `board` stays unregistered; every other command still runs
