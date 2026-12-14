@@ -1,12 +1,12 @@
 # MAS-Flow against the evidence
 
-A condensed English version of an internal report (written 2026-12-13, in Spanish). It keeps evidence apart from inference. Figures marked `(unverified)` were not checked against their primary source or come from secondary summaries or memory. Own measurements come from one workspace, all on MAS-Flow itself, so they are circular. The [Manifesto](../MANIFESTO.md) principles 8 to 10 cite the sections below.
+A condensed English version of an internal report (written 2026-12-13, in Spanish). It keeps evidence apart from inference. Figures marked `(unverified)` were not checked against their primary source or come from secondary summaries or memory. Own measurements come from one workspace, all on MAS-Flow itself, so they are circular. The [Manifesto](../MANIFESTO.md) principles 9 and 10 cite the sections below.
 
 ## 1. Summary
 
 - Each piece is backed by published evidence: short budgeted context, small changes, tests run as a gate, early design review, few human approvals scaled by risk, a periodic full suite plus per-change test selection, and measuring instead of trusting perception.
 - The central premise is not backed: that a pipeline of about 10 LLM roles programs better than one agent at an equal token budget. Role-based papers (MetaGPT, ChatDev, MapCoder) were measured on function benchmarks without a compute-matched control. On real repositories, simple designs (Agentless, SWE-agent) matched or beat the state of the art cheaply, and Anthropic and Cognition advise against multi-agent setups for code.
-- Own data (own measurement): 11 of 12 stories ran on track `full`, median 26 agent results per story, and the architect took 32% of agent time. The security `threat_model` rejected 36% of its runs. The one defect that escaped every gate came from a test-selection gap, found by the daily `verify`, not by a reviewer. All cards are about MAS-Flow itself.
+- Own data (own measurement): 11 of 12 stories ran on track `full`, median 26 agent results per story, and the architect took 32% of agent time. The security `threat_model` rejected 36% of its runs. The one defect that escaped every gate came from a test-selection gap, found by the daily `verify`, not by a reviewer. All cards are about MAS-Flow itself. Caveat: event counts and transcript counts differ (probable cause unverified), and `stats` reports no cost and no human wait time.
 - Inference: the whole is a hypothesis until it is compared with one agent at equal budget (see section 4).
 
 ## 2. Phase verdict table

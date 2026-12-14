@@ -45,6 +45,15 @@ P8_CLAUSES = (
     ("cites its evidence or is declared a hypothesis",),
     ("No card about MAS-Flow is added unless it comes from a measured problem",),
 )
+P1_TO_7_BODY = (
+    ("it never decides in the Human's place",),
+    ("keeping context **small and on disk**",),
+    ("It changes only with the Human's approval",),
+    ("Stack knowledge lives in packs and project agents",),
+    ("Whatever can be computed is a command",),
+    ("An agent cannot audit its own work",),
+    ("Gates, budgets and models are changed because the numbers say so",),
+)
 PRINCIPLE_9 = "### 9. Prove the Whole"
 PRINCIPLE_10 = "### 10. Execution over Opinion"
 P9_CLAUSES = (
@@ -90,7 +99,7 @@ CLAUDE_VERSION_PINS = (
     ("For a copy", "`cat MAS-Flow/VERSION`"),
 )
 CHANGELOG_ENTRIES = (
-    ("- METHOD-4:",), ("- METHOD-4b:",), ("- METHOD-5:",), ("- METHOD-6:",),
+    ("- METHOD-4:",), ("- METHOD-4b:", "one shared list of security surfaces"), ("- METHOD-5:",), ("- METHOD-6:",),
     ("- Full suite per slice, opt-in", "`tests.full_per_slice`"),
 )
 SECURITY_SLICE = ("**Security slice:**",)
@@ -191,10 +200,17 @@ class EvidenceRulesTest(unittest.TestCase):
             self.assertPinned(body10, needles, "principle 10")
         self.assertNotIn("Product time counts", body9)
 
-    def test_method6_manifesto_principles_1_to_7_unchanged_in_count(self):
+    def test_method6_manifesto_headings_once_in_order_and_principles_1_to_7_bodies_pinned(self):
         text = self.docs["MANIFESTO.md"]
+        positions = []
         for n in range(1, 11):
-            self.assertEqual(len(re.findall(rf"^### {n}\. ", text, re.M)), 1, f"principle {n}")
+            found = list(re.finditer(rf"^### {n}\. ", text, re.M))
+            self.assertEqual(len(found), 1, f"principle {n}")
+            positions.append(found[0].start())
+        self.assertEqual(positions, sorted(positions))
+        for n, needles in enumerate(P1_TO_7_BODY, start=1):
+            body = text[positions[n - 1]:positions[n]]
+            self.assertPinned(body, needles, f"principle {n} body")
 
     def test_method6_evidence_doc_table_sources_erratum_and_unverified_markers(self):
         text = self.docs["docs/evidence.md"]
