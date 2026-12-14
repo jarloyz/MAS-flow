@@ -1751,9 +1751,9 @@ def main() -> None:
     panel_form.add_argument("--json", action="store_true", help="one JSON document")
     panel_form.add_argument("--compact", action="store_true", help="at most 25 lines / 2048 bytes, for a session start")
     panel_form.add_argument("--line", action="store_true", help="one line")
-    intake_parser = sub.add_parser(
-        "intake", help="card report for the classifier (fields, graph, cycles, overlaps, stale footprints), or "
-        "dry run / confirmed apply of a classifier proposal", allow_abbrev=False)
+    intake_parser = sub.add_parser("intake", help="card report for the classifier (fields, graph, cycles, overlaps, stale "
+                                   "footprints), or dry run / confirmed apply of a classifier proposal",
+                                   allow_abbrev=False)
     intake_parser.add_argument("--apply", type=Path, metavar="PROPOSAL", help="dry run of a classifier proposal file")
     intake_parser.add_argument("--approve", metavar="DIGEST", help="with --apply: write the plan after Human confirmation")
     try:

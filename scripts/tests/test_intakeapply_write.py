@@ -311,6 +311,49 @@ class RefusalWritesNothingTest(WriteCase):
         self.assertFalse((self.cards / "archive").exists())
 
 
+class MergeCascadeTest(WriteCase):
+    def build(self) -> None:
+        self.add("A", status="inbox", closes="X")
+        self.add("X", status="in_progress")
+        self.add("B")
+
+    def test_merge_never_closes_more_than_its_own_card(self):
+        self.build()
+        self.propose(merges=[{"card": "A", "into": "B"}])
+        before = snapshot(self.state)
+        result = self.dry()
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(snapshot(self.state), before)
+        stub = Confirm()
+        applied = intakeapply.run(self.state, self.path, PHASES, approve="0" * 16, confirm=stub)
+        self.assertEqual(applied["status"], "rejected")
+        self.assertEqual(stub.calls, [])
+        self.assertEqual(snapshot(self.state), before)
+
+    def test_closes_added_during_confirm_closes_nothing(self):
+        self.add("A", status="inbox")
+        self.add("X", status="in_progress")
+        self.add("B")
+        self.propose(merges=[{"card": "A", "into": "B"}])
+
+        def gain_closes() -> None:
+            self.add("A", status="inbox", closes="X")
+
+        result = self.apply(Confirm(hook=gain_closes))
+        self.assertEqual(result["status"], "rejected")
+        self.assertTrue((self.cards / "X.md").exists())
+        self.assertTrue((self.cards / "A.md").exists())
+        self.assertFalse((self.cards / "archive").exists())
+
+    def test_guarded_close_refuses_card_with_closes_field(self):
+        self.build()
+        store = intakeapply.CardStore(self.cards)
+        result = intakeapply._guarded_close(store, "A", "2026-01-01", "merged into B")
+        self.assertEqual(result["status"], "needs_human")
+        self.assertTrue((self.cards / "X.md").exists())
+        self.assertTrue((self.cards / "A.md").exists())
+
+
 class MidwayTest(WriteCase):
     def test_midway_failure_needs_human_partial_event(self):
         self.seed()

@@ -248,6 +248,23 @@ class RuleTest(ApplyCase):
         self.assertEqual(self.run_apply(cards=[{"id": "A", "prio": 3}])["status"], "success")
 
 
+    def test_huge_int_prio_rejected(self):
+        self.add("A")
+        self.proposal_path.write_text('{"version": 1, "cards": [{"id": "A", "prio": ' + "9" * 5000 + "}]}",
+                                      encoding="utf-8")
+        before = snapshot(self.state)
+        result = intakeapply.run(self.state, self.proposal_path, PHASES)
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(snapshot(self.state), before)
+
+    def test_merge_card_with_closes_field_rejected(self):
+        self.add("A", status="inbox", closes="X")
+        self.add("X", status="in_progress")
+        self.add("B")
+        result = self.run_apply(merges=[{"card": "A", "into": "B"}])
+        self.assertProblem(result, "A", "merges.card")
+
+
 class OrderAndDryRunTest(ApplyCase):
     def build(self) -> None:
         self.add("A", body="  - 2026-03-01 created\n")

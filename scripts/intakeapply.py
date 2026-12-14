@@ -357,6 +357,8 @@ def plan(raw: bytes, state_dir: Path, phases: object) -> dict:
         if card == target:
             problems.add(card, "merges.into", "a card cannot be merged into itself")
         merges.append((card, target))
+        if _fields_of(opens[card]).get("closes"):
+            problems.add(card, "merges.card", "has a `closes` field: merging would close the cards it lists")
         for side, key in ((card, "merges.card"), (target, "merges.into")):
             if opens[side].status not in _EDITABLE:
                 problems.add(side, key, f"is {opens[side].status}: only inbox or ready cards can be merged")
@@ -524,6 +526,19 @@ def run(state_dir: Path, path: Path, phases: object, approve: str | None = None,
 
 # --------------------------------------------------------------------------- writing
 
+def _guarded_close(store: CardStore, card: str, day: str, evidence: str) -> dict:
+    """`board.close` of one card, refused (nothing closed) when it gained a `closes` field since the plan."""
+    try:
+        _, current, _ = store.read(card)
+    except (CardError, OSError) as exc:
+        return {"status": "needs_human", "summary": f"cannot read card {card!r}: {exc}", "data": {}}
+    if _fields_of(current).get("closes"):
+        LOG.warning("intake apply: card %s gained a closes field; not closed", card)
+        return {"status": "needs_human", "data": {},
+                "summary": f"card {card!r} has a `closes` field now: closing it would close other cards"}
+    return board.close(store, card, day, evidence=evidence)
+
+
 def _operations(store: CardStore, data: dict, phases: object, day: str) -> list[dict]:
     """The ordered board calls of a plan: fields and notes, then the merge notes, then every close.
 
@@ -558,12 +573,12 @@ def _operations(store: CardStore, data: dict, phases: object, day: str) -> list[
                            "call": lambda item=item: board.note(store, item["card"], item["text"], day)})
     for merge in changes["merges"]:
         operations.append({"kind": "close", "card": merge["card"], "label": f"close {merge['card']}",
-                           "call": lambda merge=merge: board.close(
-                               store, merge["card"], day, evidence=f"merged into {merge['into']}")})
+                           "call": lambda merge=merge: _guarded_close(
+                               store, merge["card"], day, f"merged into {merge['into']}")})
     for close in changes["closes"]:
         operations.append({"kind": "close", "card": close["card"], "label": f"close {close['card']}",
-                           "call": lambda close=close: board.close(
-                               store, close["card"], day, evidence=close["evidence"])})
+                           "call": lambda close=close: _guarded_close(
+                               store, close["card"], day, close["evidence"])})
     return operations
 
 

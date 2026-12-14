@@ -96,7 +96,6 @@ class ClassifierPromptTest(unittest.TestCase):
     def test_each_clause_pin_fails_without_it(self) -> None:
         for name, needle in CLAUSES.items():
             kept = [s for s in sentences(self.body) if needle not in s]
-            self.assertFalse(any(needle in s for s in kept), name)
             self.assertEqual(len(kept), len(sentences(self.body)) - 1, name)
 
     def test_output_keys_match_contract(self) -> None:
