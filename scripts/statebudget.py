@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import stat
+import unicodedata
 from pathlib import Path
 
 STATE_FILES: tuple[str, ...] = (
@@ -18,11 +19,21 @@ READ_CAP = 4 * 1024 * 1024
 HEADING_LIMIT = 80
 _SECTION_COUNT = 3
 _BLOCK = "config.state_budgets"
+_ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"})
 
 
 def _printable(value: str) -> str:
-    """ASCII-escaped, quote-free rendering of untrusted text."""
-    return ascii(value)[1:-1]
+    """Untrusted text with control, format and line-separator characters escaped; accents and dashes stay readable."""
+    out: list[str] = []
+    for char in value:
+        code = ord(char)
+        if char == "\\":
+            out.append("\\\\")
+        elif unicodedata.category(char) in _ESCAPED_CATEGORIES:
+            out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}")
+        else:
+            out.append(char)
+    return "".join(out)
 
 
 def config_problems(config: dict) -> list[str]:
@@ -133,6 +144,7 @@ def check(state_dir: Path, config: dict) -> dict:
         lines.append(f"{name}: {record['bytes']} B, {tail}")
         if record["state"] == "over":
             parts = [f"{_printable(heading)[:HEADING_LIMIT]} ({size} B)" for heading, size in record["sections"]]
-            lines.append("  split or rotate: " + "; ".join(parts))
+            if parts:
+                lines.append("  split or rotate: " + "; ".join(parts))
             notes.append(f"state budget: {name} is {record['bytes']} B (state_budgets.{name} = {budget})")
     return {"lines": lines, "warnings": [] if strict else notes, "problems": notes if strict else []}

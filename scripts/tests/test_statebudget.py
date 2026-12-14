@@ -86,6 +86,19 @@ class StateBudgetTest(unittest.TestCase):
         self.assertNotIn("\x1b", split)
         heading = split.split("split or rotate: ")[1].rsplit(" (", 1)[0]
         self.assertLessEqual(len(heading), 80)
+        (self.dir / "lessons.md").write_text("## Cuarentena — raíz y área\n" + "body\n" * 20, encoding="utf-8")
+        report = statebudget.check(self.dir, config)
+        split = next(line for line in report["lines"] if "split or rotate:" in line)
+        self.assertIn("Cuarentena — raíz y área", split)
+        self.assertNotIn("\\u", split)
+        self.assertNotIn("\\x", split)
+
+    def test_over_budget_without_sections_prints_no_split_line(self) -> None:
+        (self.dir / "lessons.md").write_text("no sections here\n" * 20, encoding="utf-8")
+        report = statebudget.check(self.dir, {"state_budgets": {"lessons.md": 50}})
+        self.assertTrue(any(line.startswith("lessons.md: ") for line in report["lines"]))
+        self.assertFalse(any("split or rotate" in line for line in report["lines"]))
+        self.assertEqual(len(report["warnings"]), 1)
 
     def test_fenced_heading_is_not_a_section(self) -> None:
         text = "## real\n```\n## fake\n```\n~~~\n## fake2\n~~~\n## other\nx\n"

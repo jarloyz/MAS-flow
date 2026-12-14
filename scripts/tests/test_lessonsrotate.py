@@ -199,6 +199,27 @@ class RefusalTest(Base):
         for path, content in expected.items():
             self.assertEqual(path.read_bytes(), content)
 
+    def test_unclosed_fence_is_refused(self) -> None:
+        text = LESSONS.replace("- escape B\n", "- escape B\n\n```\nopen fence\n")
+        self.lessons.write_text(text, encoding="utf-8")
+        before = tree(self.dir)
+        result = lessonsrotate.rotate(self.dir, apply=True)
+        self.assertEqual(result["status"], "rejected", result)
+        self.assertIn("lessons.md", result["data"]["reason"])
+        self.assertIn("unclosed code fence", result["data"]["reason"])
+        self.assertEqual(tree(self.dir), before)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["lessons.md"])
+
+        self.lessons.write_text(LESSONS, encoding="utf-8")
+        self.archive.write_text("# Lessons Archive\n\n## Log (rotated 2026-01-01)\n\n```\nopen\n", encoding="utf-8")
+        before = tree(self.dir)
+        result = lessonsrotate.rotate(self.dir, apply=True)
+        self.assertEqual(result["status"], "rejected", result)
+        self.assertIn("lessons_archive.md", result["data"]["reason"])
+        self.assertIn("unclosed code fence", result["data"]["reason"])
+        self.assertEqual(tree(self.dir), before)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["lessons.md", "lessons_archive.md"])
+
     def test_refuses_unsafe_paths(self) -> None:
         original = self.lessons.read_bytes()
         target = self.dir / "target.md"

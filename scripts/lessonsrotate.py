@@ -5,7 +5,9 @@ The dry run (default) reads and reports; it locks and creates nothing. `apply` w
 second, so a crash between the two leaves every entry in at least one file, and a rerun appends nothing twice (entries
 are matched by whole block and count against the latest archive section headed "## <Section> (rotated"). Every refusal
 happens before the lock; the files are read through one private reader (no links, no FIFOs, size cap, strict UTF-8)
-before the lock and again under it.
+before the lock and again under it. A file that ends inside an open code fence is refused. A byte-identical repeat of an
+entry that is in the latest rotated block is taken as a crash-rerun copy and not archived again (no unique text is lost;
+the recurrence count can be one short).
 """
 from __future__ import annotations
 
@@ -114,6 +116,16 @@ def _split_sections(text: str) -> tuple[list[str], list[list[str]]]:
         else:
             header.append(line)
     return header, sections
+
+
+def _require_closed_fences(text: str, label: str) -> None:
+    """Refuse a text that ends inside an open code fence: it would hide every later heading from the parser."""
+    fenced = False
+    for line in text.split("\n"):
+        if line.startswith("```") or line.startswith("~~~"):
+            fenced = not fenced
+    if fenced:
+        raise state.UnsafeFileError(f"{label} ends inside an unclosed code fence")
 
 
 def _is_format_line(line: str) -> bool:
@@ -282,7 +294,12 @@ def rotate(state_dir: Path, apply: bool = False) -> dict:
         if not os.access(state_dir, os.W_OK) or (first[1] is not None and not os.access(archive_path, os.W_OK)):
             raise state.UnsafeFileError(f"{archive_path} or {state_dir} is not writable")
         lessons, archive = first
-        _, moved, appended = _plan(lessons[0].decode("utf-8"), archive[0].decode("utf-8") if archive else None)
+        lessons_text = lessons[0].decode("utf-8")
+        archive_text = archive[0].decode("utf-8") if archive else None
+        _require_closed_fences(lessons_text, LESSONS_NAME)
+        if archive_text is not None:
+            _require_closed_fences(archive_text, ARCHIVE_NAME)
+        _, moved, appended = _plan(lessons_text, archive_text)
         data = {**data, "moved": moved, "appended": appended}
         if not moved:
             return _envelope("success", "nothing to rotate", data, "lessons-rotate: nothing to rotate")
