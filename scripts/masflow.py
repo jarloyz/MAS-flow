@@ -375,6 +375,7 @@ def placeholder_values(ws: Workspace, agents: dict[str, Agent]) -> dict[str, str
         "PRODUCT_MAP": str(ws.state("product_map.md")),
         "BOARD": str(ws.state("board.md")),
         "PLANNING_LANE": str(MASFLOW_DIR / "docs" / "planning-lane.md"),
+        "MASFLOW_DOCS": str(MASFLOW_DIR / "docs"),
         "PROJECT_NAME": ws.config.get("project_name", ws.root.name),
         "HUMAN_LANGUAGE": ws.config.get("human_language", "English"),
         "BRANCH_PREFIX": git.get("branch_prefix", "masflow/"),

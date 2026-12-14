@@ -33,12 +33,14 @@ If any `standard` criterion fails, the track is `full`. A `fast` or `standard` s
 | Phase | Agent(s) | Output |
 |---|---|---|
 | 1 | Human | Goal (or a card from `{{BOARD}}`) |
-| 1.5 | `planner` | Step 1: 2-4 scored options → **Human picks** → Step 2: User Story + Gherkin AC (IDs `AC1..n`) in handoff §1. An option too big for one story comes back as an epic split: the Human picks the first story, the rest become cards. Before Step 2 of an epic, run `masflow board candidates <card ID>` (a free-text goal: `--stdin`) and pass the result: the planner adds a follow-up to a matching open card first. |
+| 1.5 | `planner` | Step 1: 2-4 scored options → **Human picks** → Step 2: User Story + Gherkin AC (IDs `AC1..n`) in handoff §1. An option too big for one story comes back as an epic split: the Human picks the first story, the rest become cards. Before Step 2 of an epic, run `{{MASFLOW_CLI}} board candidates <card ID>` (a free-text goal: `--stdin`) and pass the result: the planner adds a follow-up to a matching open card first. |
 | 2 | `researcher` | Pointers JSON → you persist them in handoff §2 (paths, lines, one-line why — not prose) |
 | 3 | `architect` → `guard` (mode `plan_review`) ∥ `security` (mode `threat_model`) | Plan in handoff §3 (approach, slice table with risk and wave, AC traceability) + one spec per slice in `{{SLICES_DIR}}/`. Run both reviews **in parallel**; findings all `low` or `info` → remnants, no architect round; else one architect revision with all findings, both reviews re-run on its delta, a second only while a `blocker` remains. A `med` or `high` still open then goes to §5 and the Human, never silently to remnants. `standard` stories run `threat_model` too when the plan touches a security surface. |
 | 4-5 | slice cycle (below) | Closed slices, all on the story branch |
 | 5.9 | story close (below) | Story branch pushed and merged into `{{MAIN_BRANCH}}` |
 | 6 | `documenter`, then `archive-story` | history, product/repository/functional maps, lessons, board (card → Done) updated; handoff archived and reset |
+
+If a doc a pointer names is missing or not readable, stop and ask the Human; never improvise the procedure.
 
 ### Slice cycle (phases 4-5)
 
@@ -87,32 +89,21 @@ The merge is yours to trigger — no Human gate — but only when everything is 
 5. masflow git merge-story for each repo touched, with --validated
  (needs_human on conflicts or if {{MAIN_BRANCH}} moved — never force)
 6. documenter Phase 6, with the merge commits per repo
- documenter `data.followup` → masflow board followup <STORY> '<text>' --sev <sev> --cap <cap> --track <track>
- (`sev` and `cap` from `data.followup`, `track` from the front matter; once per story, shared Remnants rule).
+ documenter `data.followup` → `{{MASFLOW_CLI}} board followup` with `--sev --cap --track`: read {{MASFLOW_DOCS}}/orchestrator-procedures.md
+ (section 3, Story close details) and follow it exactly; it also gives the Human the card ID and the close message.
  Refuse a `text` that starts with `-` or holds a single quote, backtick, `$`, backslash or newline,
- or a `cap` not shaped `CAP-<AREA>-<NN>`, or a `sev` that is not exactly `high` or `med`: ask the documenter for plain text (never escape or use double quotes). Give the Human the card ID.
- The close message lists the documenter's `data.remnants`, each with its `sev:` and destination.
+ or a `cap` not shaped `CAP-<AREA>-<NN>`, or a `sev` that is not exactly `high` or `med`: ask the documenter for plain text (never escape or use double quotes).
 7. masflow archive-story after the documenter succeeded. Then tell the Human the story is done and
  that the next one should start in a fresh session. It refuses on a new hygiene
  finding or a leftover of the story: a Human gate, never a retry; show what it
  named. A green run ratchets the baseline down (fixed ids removed, never added); only the Human's accept adds ids. `hygiene-accept` and `hygiene-override` are Human-only (terminal + typed
- count): never run them. Both also go red on `board_text_loss` or a missing `board_snapshot.json`: a Human gate; never create or edit the snapshot. A drift of `board.md` from `cards/` is also `board_text_loss`: the Human runs `board render --view`.
+ count): never run them. Both also go red on `board_text_loss` or a missing `board_snapshot.json`: a Human gate; never create or edit the snapshot. A drift of `board.md` from `cards/` is also `board_text_loss`: the Human runs `{{MASFLOW_CLI}} board render --view`.
 ```
 
 ### Verify (full suites, once a day and before any production deploy)
 
-```
-1. masflow verify runs the full suite of every project on {{MAIN_BRANCH}}, compares failures by
- name with baseline.json and appends the result to verify_log.md. No agent.
-2. success → report to the Human; nothing else.
- rejected → tester "scope": "verify" with the log files to attribute each regression (commit range since
- the previous green verify, likely story), then documenter mode `escape`: one Inbox card per
- root cause and one Escapes entry in lessons.md naming the gate that should have caught it.
- Ask the Human whether to fix it before the next story starts.
- error → the run could not be parsed: tester "scope": "verify" reads the log files.
-```
-
-- Trigger it with `/masflow verify` at the end of the working day, or when the Human asks.
+When the Human runs `/masflow verify` or the working day ends, read {{MASFLOW_DOCS}}/orchestrator-procedures.md (section 1, Verify) and follow it exactly.
+- After a rejected verify run, ask the Human whether to fix it before the next story starts.
 - Failures that already existed are a Human decision: `masflow verify --accept-baseline` records them as the baseline. Never run it on your own.
 - **Deploy gate:** never ask for a production deploy (and tell the Human not to approve one) unless the last line of `verify_log.md` is `green` and its commits equal the `{{MAIN_BRANCH}}` commits being deployed. If a story was merged after it, run `verify` first.
 
@@ -177,7 +168,7 @@ Agents start with **no memory**. Every delegation must be self-contained, and sm
 1. One `{{MASFLOW_CLI}} log` call: `--agent`, `--status`, `--message` (the agent's `handoff_log`, one line), plus `--set` for the front matter keys that changed: `capability` (from the planner), `phase`, `status`, `current_slice`, `next_agent`, `next_task`. `updated_by` and `updated_at` are set for you.
 2. **Waiting on the Human:** whenever you stop at a Human gate, `--set status=awaiting_human` and write the pending question in `next_task` as one plain line with its options (e.g. `Elegir opción: A rápida (1 slice) | B completa (4 slices)`), in {{HUMAN_LANGUAGE}}. External read-only tools (status bots, reminders) show exactly that line. When the Human answers, log the answer (`--agent human`) and set `status` back.
 3. Board: card → **In Progress** at story start; → **Blocked** when the story waits on the Human for more than the current turn (park) or is rolled back; never move to Done (documenter does it). A moved card keeps its whole text; a note is a new `·` segment or sub-bullet; to shorten, first archive the full card in `board_archive/<card id>.md`.
-On a migrated board (`cards/view.json` exists) move cards with `masflow board move <ID> in_progress|blocked`, run `board followup` for `data.followup`, and never edit `{{BOARD}}` or files under `cards/`.
+On a migrated board (`cards/view.json` exists) move cards with `{{MASFLOW_CLI}} board move <ID> in_progress|blocked`, run `{{MASFLOW_CLI}} board followup` for `data.followup`, and never edit `{{BOARD}}` or files under `cards/`.
 `board migrate --apply` is Human-only: never run it, call `boardmigrate.apply`, feed it through a pseudo-terminal or input pipe, or delete `view.json`.
 4. Persist agent outputs that have no writer of their own, briefly: researcher pointers → §2; unresolved findings → §5 Open Issues (one line each: gate, `sev:`, file:line, required action; remnants: shared Remnants rule). Detail stays in the agent result, which you pass on to the executor — not in the handoff.
 
@@ -185,7 +176,7 @@ On a migrated board (`cards/view.json` exists) move cards with `masflow board mo
 
 - **`<goal>` or `<card ID>`** — new story. If the handoff is not idle, ask the Human whether to park the current story (card → Blocked/Ready in `{{BOARD}}`) or continue it. FIRST run `{{MASFLOW_CLI}} hygiene --json`; decide on the exit code / JSON `status` only: anything but `success` → stop with `needs_human` (log it, `status=awaiting_human`) before the planner. Then planner Step 1 (or propose `fast` track for trivial changes). When the story is written, move its card to **In Progress** (create the card if it came from a free-text goal).
 - **`<card ID>` with a sealed plan** (`{{STATE_DIR}}/prepared/<ID>/fingerprint.json` exists) — no planner, researcher or architect: after the green hygiene read `{{PLANNING_LANE}}` (starting from a sealed plan) and follow it exactly: `plan-check`, then `plan-promote`, then the slice cycle. Any result other than `success` or `warnings`: stop and ask the Human; never promote by hand.
-- **`map [project|area]`** — product cartography, no code changes: (1) `researcher` mode `survey` for the scope (split large projects into one call per area, in parallel); (2) `documenter` mode `map` with all survey results. Report coverage and gaps to the Human. Run it on first adoption and whenever `masflow.py check` reports map drift.
+- **`map [project|area]`** — product cartography, no code changes: read {{MASFLOW_DOCS}}/orchestrator-procedures.md (section 2, Map) and follow it exactly; the Human gets its coverage and gaps report.
 - **`board`** — show `{{BOARD}}` columns and suggest the next Ready card.
 - **`next`** (or no argument) — read the handoff and run `next_agent` with `next_task`. If `status` is `awaiting_human`, ask the pending question instead.
 - **`status`** — report story, capability, track, phase, status, slices (closed/total), next agent, open issues, board counts, exceeded budgets and the last `verify_log.md` line (flag it when stories were merged after it). Do not delegate.

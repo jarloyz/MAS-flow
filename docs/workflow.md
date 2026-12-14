@@ -28,7 +28,8 @@ Two ideas shape the flow:
 ## 3. Design Phase (`full` track)
 1. The **Architect** reads the User Story, the research pointers, `core_architecture.md`, `functional_map.md` and `lessons.md`.
 2. It writes the plan into `handoff.md` §3 — approach, slice table, AC traceability — and **one spec file per slice** in `slices/`. A slice is ≤ 3-4 files (one project, one bounded context, one layer) with a **risk** mark and a **wave**. Specs describe contracts, files and named tests; the executor writes the code.
-3. In parallel, the **Guard** reviews the plan (`plan_review`) and the **Security** auditor writes the threat model. Any rejection goes back to the Architect once, with all findings, before any code is written.
+3. In parallel, the **Guard** reviews the plan (`plan_review`) and the **Security** auditor writes the threat model. When every finding is `low` or `info` they go to remnants with no architect round; otherwise the Architect revises once with all findings, both reviews re-run on the delta, and a second revision happens only while a `blocker` remains. A `med` or `high` still open goes to handoff §5 and the Human. No code is written before this closes.
+4. A slice that touches a sensitive surface (shell, state writes, prompts, dependencies, CI, outbound HTTP, authorization, secrets, external input) is a **security slice**: `Risk: high` with a title starting with `[security]`. The full list is in `agents/core/_shared.md`.
 
 ## 4 & 5. Execution and Validation (slice by slice)
 
@@ -40,6 +41,13 @@ Two ideas shape the flow:
 6. **Guard** `code_audit` — only for slices marked high-risk (authorization, tenant scoping, money, destructive migrations, shared contracts, external input, concurrency). Rejections go back to the Executor.
 7. The slice is marked `closed` and the next one starts. After two failed rounds, the Human chooses between the **Fixer**, `rollback-slice`, or stopping.
 
+The gates are tiered (canonical table in `agents/core/_shared.md`, detail in the [Protocol](protocol.md)):
+- **Slice self-check:** the Executor runs the slice's tests and `related-tests --only` for each touched file.
+- **Slice checks:** `masflow.py checks` on the slice files, with the full suite only when the project opts in with `tests.full_per_slice`.
+- **Slice audit:** guard `code_audit` only on high-risk slices, reading the files, no tests.
+- **Story close:** security, guard and tester in parallel on the whole story, no full suite.
+- **Verify:** the full suites daily and before a deploy.
+
 Slices of the same wave (no shared file, no open dependency, no shared exclusive resource) run in parallel when the config allows it (`parallel.slices`). The Architect designs for width — contract slice first, its consumers side by side — because wall-clock time is the number of waves, not of slices.
 
 **Story close.** Three gates run in parallel on the story branch of each repository touched:
@@ -47,7 +55,7 @@ Slices of the same wave (no shared file, no open dependency, no shared exclusive
 - the **Guard** reads the whole story diff (`story_audit`): plan conformance, architecture across slices, and the **AC proof** — for every acceptance criterion, would its test fail if the behaviour were removed?
 - the **Tester** runs the capability's test group plus the tests related to every file the story changed, and the project's acceptance commands (no full suite).
 
-A `sev: blocker` finding becomes one fix slice, after which only the gates that rejected run again, on the fix diff. A suspected backdoor stops everything for the Human. When all three are green the Orchestrator runs `git push-branch` and `git merge-story` (PR + merge into main) without asking; conflicts or a moved main stop for the Human.
+Only `sev: blocker` makes a gate reject. A `sev: blocker` finding becomes one fix slice, after which only the gates that rejected run again, on the fix diff. A `high` or `med` inside the story's scope is fixed in the story; outside it, it is inherited by an open card (see the Remnants rule in `_shared.md`). `low` goes to `deuda:`, `info` to history or lessons, and a security remnant routes at least as `med`. A suspected backdoor stops everything for the Human. When all three are green the Orchestrator runs `git push-branch` and `git merge-story` (PR + merge into main) without asking; conflicts or a moved main stop for the Human.
 
 **Verify (daily):** `/masflow verify` runs `masflow.py verify`: the full suite of every project on main, once, compared by test name with `baseline.json`. A regression goes to the Tester (which commit range, which story) and to the Documenter (an *Escape* in `lessons.md`: which gate should have caught it, and what will catch it next time). A deploy needs a green verify on the exact commits being deployed.
 

@@ -21,6 +21,10 @@ CORE = sorted(p for p in masflow.CORE_DIR.glob("*.md"))
 DOCS = [ROOT / "README.md", ROOT / "MANIFESTO.md", *sorted((ROOT / "docs").glob("*.md"))]
 PROMPT_LIMIT = 18 * 1024
 PROMPT_LIMITS = {"orchestrator.md": 20 * 1024}
+# The orchestrator prompt before METHOD-3 moved its procedures to docs/orchestrator-procedures.md, and its measured size
+# after. The ceiling is the size after the move: the prompt may not grow back.
+ORCHESTRATOR_BEFORE = 20242
+ORCHESTRATOR_CEILING = 19656
 
 # Stack-specific words that belong in agents/packs/, never in the portable core.
 STACK_WORDS = re.compile(r"\b(sail|phpstan|larastan|pint|artisan|composer|phpunit|pest|laravel|eloquent|filament|livewire|npm|jest)\b(?!\.\w)", re.I)
@@ -253,6 +257,25 @@ class RenderTest(unittest.TestCase):
             sys.argv = argv
         self.assertEqual(raised.exception.code, 0)
 
+    def test_board_is_a_cli_command(self):
+        argv = sys.argv
+        sys.argv = ["masflow.py", "board", "--help"]
+        try:
+            with self.assertRaises(SystemExit) as raised, contextlib.redirect_stdout(io.StringIO()):
+                masflow.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(raised.exception.code, 0)
+
+    def test_masflow_docs_placeholder_is_the_docs_dir(self):
+        ws = workspace([], ["claude-code"])
+        values = masflow.placeholder_values(ws, masflow.resolve_agents(ws))
+        docs = Path(values["MASFLOW_DOCS"])
+        self.assertEqual(values["MASFLOW_DOCS"], str(masflow.MASFLOW_DIR / "docs"))
+        self.assertTrue(docs.is_absolute())
+        self.assertTrue(docs.is_dir())
+        self.assertTrue((docs / "planning-lane.md").is_file())
+
 
 class ParallelSlicesTest(unittest.TestCase):
     def test_sequential_by_default(self):
@@ -312,7 +335,7 @@ class ProtocolConsistencyTest(unittest.TestCase):
 
     def test_pipeline_commands_in_prompts_exist_in_the_cli(self):
         known = {"status", "check", "stats", "log", "git", "checks", "verify", "archive-story", "related-tests", "sync", "init",
-             "hygiene", "hygiene-accept", "hygiene-override", "panel", "plan-base", "plan-seal"}
+             "hygiene", "hygiene-accept", "hygiene-override", "panel", "plan-base", "plan-seal", "board"}
         git_operations = {"create-branch", "commit-slice", "rollback-slice", "push-branch", "merge-story"}
         for path in CORE:
             text = path.read_text(encoding="utf-8")
@@ -376,6 +399,23 @@ class ProtocolConsistencyTest(unittest.TestCase):
         for path in CORE:
             self.assertLess(path.stat().st_size, PROMPT_LIMITS.get(path.name, PROMPT_LIMIT), path.name)
 
+    def test_orchestrator_stays_under_its_ceiling(self):
+        size = (masflow.CORE_DIR / "orchestrator.md").stat().st_size
+        self.assertLessEqual(size, ORCHESTRATOR_CEILING)
+        self.assertLess(ORCHESTRATOR_CEILING, ORCHESTRATOR_BEFORE)
+        self.assertEqual(PROMPT_LIMITS, {"orchestrator.md": 20480})
+
+    def test_board_commands_use_the_cli_form(self):
+        prompt = (masflow.CORE_DIR / "orchestrator.md").read_text(encoding="utf-8")
+        self.assertNotIn("masflow board", prompt)
+        self.assertIsNone(re.search(r"`board (candidates|move|followup|render|add|note|close)", prompt))
+        # candidates, step 6 followup, render --view, and the migrated-board move and followup
+        self.assertEqual(len(re.findall(r"\{\{MASFLOW_CLI\}\} board ", prompt)), 5)
+        doc = (ROOT / "docs" / "orchestrator-procedures.md").read_text(encoding="utf-8")
+        boards = re.findall(r"`([^`]*\bboard (?:candidates|move|followup|render|add|note|close)[^`]*)`", doc)
+        self.assertTrue(boards)
+        for command in boards:
+            self.assertTrue(command.startswith("masflow.py board "), command)
 
     def test_protocol_describes_hygiene_runs_ratchet_and_override(self):
         protocol = (ROOT / "docs" / "protocol.md").read_text(encoding="utf-8")
