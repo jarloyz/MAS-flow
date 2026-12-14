@@ -228,5 +228,67 @@ class IntakeWiringTest(unittest.TestCase):
         self.assertTrue(fnmatch.fnmatchcase("python3 /x/masflow.py intake --apply p.json --approve d", "*masflow*intake*--approve*"))
 
 
+class UnsafeStateWiringTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        shutil.copy(TEMPLATE, self.root / masflow.CONFIG_NAME)
+        self.cli("init", "--yes")
+        self.state_dir = self.root / ".masflow"
+        self.outside = self.root / "outside.txt"
+        self.outside.write_text("keep\n", encoding="utf-8")
+
+    def cli(self, *args: str) -> tuple[int, dict]:
+        done = subprocess.run([sys.executable, str(SCRIPT), "--workspace", str(self.root), *args],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertNotIn("Traceback", done.stdout + done.stderr)
+        try:
+            return done.returncode, json.loads(done.stdout)
+        except json.JSONDecodeError:
+            return done.returncode, {}
+
+    def test_log_and_board_note_refuse_hard_linked_event_log(self):
+        cards = self.state_dir / "cards"
+        cards.mkdir(exist_ok=True)
+        (cards / "view.json").write_text("{}", encoding="utf-8")
+        events = self.state_dir / "events.jsonl"
+        events.unlink(missing_ok=True)
+        events.write_text("one\n", encoding="utf-8")
+        twin = self.root / "events-twin.jsonl"
+        os.link(events, twin)
+        handoff = self.state_dir / "handoff.md"
+        handoff_before = handoff.read_bytes()
+        cards_before = tree(cards)
+        code, envelope = self.cli("log", "--agent", "x", "--status", "success", "--message", "m")
+        self.assertEqual(code, 1)
+        self.assertEqual(envelope["status"], "error")
+        self.assertIn("events.jsonl", envelope["summary"])
+        self.cli("board", "note", "C-1", "a remark")
+        self.assertEqual(handoff.read_bytes(), handoff_before)
+        self.assertEqual(tree(cards), cards_before)
+        self.assertEqual(events.read_bytes(), b"one\n")
+        self.assertEqual(twin.read_bytes(), b"one\n")
+
+    def test_unsafe_lock_ends_in_envelope(self):
+        lock = self.state_dir / ".lock"
+        lock.write_text("content", encoding="utf-8")
+        handoff = self.state_dir / "handoff.md"
+        before = handoff.read_bytes()
+        code, envelope = self.cli("log", "--agent", "x", "--status", "success", "--message", "m")
+        self.assertEqual(code, 1)
+        self.assertEqual(envelope["status"], "error")
+        self.assertIn("unsafe state file refused", envelope["summary"])
+        self.assertEqual(handoff.read_bytes(), before)
+        lock.write_text("", encoding="utf-8")
+        cards = self.state_dir / "cards"
+        self.assertEqual(self.cli("board", "add", "C-1", "--title", "First")[1]["status"], "success")
+        (cards / ".lock").write_text("outside-ish content", encoding="utf-8")
+        code, envelope = self.cli("board", "note", "C-1", "a remark")
+        self.assertEqual(envelope["status"], "needs_human")
+        self.assertEqual((cards / ".lock").read_text(encoding="utf-8"), "outside-ish content")
+        self.assertEqual(self.outside.read_text(encoding="utf-8"), "keep\n")
+
+
 if __name__ == "__main__":
     unittest.main()

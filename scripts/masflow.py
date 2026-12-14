@@ -1780,6 +1780,8 @@ def main() -> None:
         {"sync": cmd_sync, "status": cmd_status, "check": cmd_check, "archive-story": cmd_archive}[args.command](ws)
     except state.EventLogError as exc:
         refuse(f"events.jsonl refused: {exc}")
+    except state.UnsafeFileError as exc:
+        refuse(f"unsafe state file refused: {exc}")
 
 
 if __name__ == "__main__":
