@@ -3,7 +3,7 @@ MAS-Flow lessons rotation: moves the entries of the rotated sections of lessons.
 
 The dry run (default) reads and reports; it locks and creates nothing. `apply` writes the archive first and lessons.md
 second, so a crash between the two leaves every entry in at least one file, and a rerun appends nothing twice (entries
-are matched by whole block and count against the archive sections headed "## <Section> (rotated"). Every refusal
+are matched by whole block and count against the latest archive section headed "## <Section> (rotated"). Every refusal
 happens before the lock; the files are read through one private reader (no links, no FIFOs, size cap, strict UTF-8)
 before the lock and again under it.
 """
@@ -103,8 +103,11 @@ def _split_sections(text: str) -> tuple[list[str], list[list[str]]]:
     """The header lines and the sections (each a list of lines starting with its `## ` heading)."""
     header: list[str] = []
     sections: list[list[str]] = []
+    fenced = False
     for line in text.split("\n"):
-        if line.startswith("## "):
+        if line.startswith("```") or line.startswith("~~~"):
+            fenced = not fenced
+        if not fenced and line.startswith("## "):
             sections.append([line])
         elif sections:
             sections[-1].append(line)
@@ -149,16 +152,18 @@ def _section_name(heading: str) -> str:
 
 
 def _archived_counts(text: str) -> dict[str, dict[str, int]]:
-    """For each rotated section, how many copies of each block the archive already holds."""
-    counts: dict[str, dict[str, int]] = {name: {} for name in ROTATED}
+    """For each rotated section, how many copies of each block its latest rotated archive block holds."""
+    latest: dict[str, list[str]] = {name: [] for name in ROTATED}
     _, sections = _split_sections(text)
     for lines in sections:
         name = _section_name(lines[0])
         for section in ROTATED:
             if name.startswith(f"{section} (rotated"):
-                _, blocks = _body(lines[1:])
-                for block in blocks:
-                    counts[section][block] = counts[section].get(block, 0) + 1
+                _, latest[section] = _body(lines[1:])
+    counts: dict[str, dict[str, int]] = {name: {} for name in ROTATED}
+    for section, blocks in latest.items():
+        for block in blocks:
+            counts[section][block] = counts[section].get(block, 0) + 1
     return counts
 
 
@@ -240,10 +245,11 @@ def _apply(state_dir: Path, lessons_path: Path, archive_path: Path, first: tuple
             state.write_atomic(archive_path, _archive_text(archive_old, appended, today),
                                check=lambda: _same(archive_path, ARCHIVE_NAME, archive))
             archived = True
-            info = os.lstat(archive_path)
-            archive_identity = (info.st_dev, info.st_ino)
             undo_text = archive_old
         try:
+            if archived:
+                info = os.lstat(archive_path)
+                archive_identity = (info.st_dev, info.st_ino)
             state.write_atomic(lessons_path, new_lessons, check=lambda: _same(lessons_path, LESSONS_NAME, lessons))
         except (OSError, ValueError) as exc:
             if archived:
@@ -252,6 +258,8 @@ def _apply(state_dir: Path, lessons_path: Path, archive_path: Path, first: tuple
                         state.write_atomic(archive_path, undo_text)
                     elif archive_identity is not None:
                         state.unlink_if_same(archive_path, archive_identity)
+                    else:
+                        raise OSError(f"identity of the new {archive_path} is unknown")
                 except OSError as restore:
                     LOG.error("lessons-rotate could not restore %s: %s", archive_path, restore)
                     return _rejected(f"lessons write failed ({exc}) and restoring {archive_path} failed ({restore}); "

@@ -107,6 +107,14 @@ class StateBudgetTest(unittest.TestCase):
         size = (self.dir / "lessons.md").stat().st_size
         self.assertIn(f"lessons.md is {size} B (state_budgets.lessons.md = 50)", report["problems"][0])
 
+    def test_unreadable_file_under_strict_is_a_problem(self) -> None:
+        self.write_all(skip=("history.md",))
+        (self.dir / "history.md").mkdir()
+        report = statebudget.check(self.dir, {"state_budgets": {"strict": True}})
+        self.assertEqual(len(report["problems"]), 1)
+        self.assertIn("history.md is unreadable (state_budgets.history.md =", report["problems"][0])
+        self.assertEqual(report["warnings"], [])
+
     def test_bad_config_fails_closed(self) -> None:
         bad_blocks = [{"lessons.md": value} for value in (0, -1, "10", 1.5, True, None)]
         bad_blocks += [{"strict": "yes"}, {"strict": 1}, {"surprise": 5}]

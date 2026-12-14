@@ -160,6 +160,29 @@ class RotateTest(Base):
         self.assertEqual(archive.count("- dup"), 2)
         self.assertEqual(lessonsrotate.rotate(self.dir, apply=True)["data"]["moved"], {})
 
+    def test_fenced_heading_inside_active_rules_stays(self) -> None:
+        text = ("## Active Rules\n\n```\n## Log\n- not an entry\n```\n- rule\n\n"
+                "## Log\n\n- real entry\n")
+        self.lessons.write_text(text, encoding="utf-8")
+        result = lessonsrotate.rotate(self.dir, apply=True)
+        self.assertEqual(result["data"]["moved"], {"Log": 1})
+        new = self.lessons.read_text(encoding="utf-8")
+        self.assertTrue(new.startswith("## Active Rules\n\n```\n## Log\n- not an entry\n```\n- rule\n\n## Log\n"))
+        archive = self.archive.read_text(encoding="utf-8")
+        self.assertIn("- real entry", archive)
+        self.assertNotIn("not an entry", archive)
+
+    def test_repeat_of_entry_from_earlier_run_is_archived_again(self) -> None:
+        lessonsrotate.rotate(self.dir, apply=True)
+        with self.lessons.open("a", encoding="utf-8") as handle:
+            handle.write("- log 4\n")
+        lessonsrotate.rotate(self.dir, apply=True)
+        with self.lessons.open("a", encoding="utf-8") as handle:
+            handle.write("- log 1\n")
+        result = lessonsrotate.rotate(self.dir, apply=True)
+        self.assertEqual(result["data"]["appended"], {"Log": ["- log 1"]})
+        self.assertEqual(self.archive.read_text(encoding="utf-8").count("- log 1"), 2)
+
     def test_pointer_without_format_line(self) -> None:
         self.lessons.write_text("## Escapes\n\n- only\n\n## Retired\n\n- keep\n", encoding="utf-8")
         lessonsrotate.rotate(self.dir, apply=True)
@@ -195,8 +218,19 @@ class RefusalTest(Base):
             self.assert_refused({self.lessons: original, self.archive: b"# a\n"})
         self.archive.chmod(0o644)
 
-        with mock.patch.object(lessonsrotate, "MAX_BYTES", 3):
-            self.assert_refused({self.lessons: original, self.archive: b"# a\n"})
+        big = b"# " + b"a" * (len(original) + 10) + b"\n"
+        self.archive.write_bytes(big)
+        with mock.patch.object(lessonsrotate, "MAX_BYTES", len(original) + 1):
+            result = lessonsrotate.rotate(self.dir, apply=True)
+            self.assertEqual(result["status"], "rejected")
+            self.assertIn("lessons_archive.md", result["data"]["reason"])
+        self.assertEqual(self.lessons.read_bytes(), original)
+        self.assertEqual(self.archive.read_bytes(), big)
+        self.archive.write_bytes(b"# a\n")
+
+        os.link(self.archive, self.dir / "archive_twin.md")
+        self.assert_refused({self.lessons: original, self.archive: b"# a\n"})
+        (self.dir / "archive_twin.md").unlink()
 
         self.archive.write_bytes(b"\xff\xfe")
         self.assert_refused({self.lessons: original, self.archive: b"\xff\xfe"})
@@ -291,14 +325,39 @@ class FailureTest(Base):
         def swap_archive(path, text, check=None):
             if path.name == lessonsrotate.ARCHIVE_NAME:
                 path.unlink()
-                path.write_text("# swapped\n", encoding="utf-8")
+                path.write_text("# old\n", encoding="utf-8")
             return original(path, text, check=check)
 
         with mock.patch.object(state, "write_atomic", swap_archive):
             result = lessonsrotate.rotate(self.dir, apply=True)
         self.assertEqual(result["status"], "rejected")
-        self.assertEqual(self.archive.read_text(encoding="utf-8"), "# swapped\n")
+        self.assertEqual(self.archive.read_text(encoding="utf-8"), "# old\n")
         self.assertEqual(self.lessons.read_text(encoding="utf-8"), LESSONS)
+
+    def test_identity_failure_after_archive_write_rolls_back(self) -> None:
+        self.archive.write_text("# old\n", encoding="utf-8")
+        before = self.lessons.read_bytes()
+        original_write = state.write_atomic
+        original_lstat = os.lstat
+        written: list[bool] = []
+
+        def write(path, text, check=None):
+            result = original_write(path, text, check=check)
+            if path.name == lessonsrotate.ARCHIVE_NAME and not written:
+                written.append(True)
+            return result
+
+        def lstat(path, *args, **kwargs):
+            if written and Path(path).name == lessonsrotate.ARCHIVE_NAME:
+                written.clear()
+                raise OSError("stat failed")
+            return original_lstat(path, *args, **kwargs)
+
+        with mock.patch.object(state, "write_atomic", write), mock.patch.object(os, "lstat", lstat):
+            result = lessonsrotate.rotate(self.dir, apply=True)
+        self.assertEqual(result["status"], "rejected", result)
+        self.assertEqual(self.archive.read_bytes(), b"# old\n")
+        self.assertEqual(self.lessons.read_bytes(), before)
 
 
 if __name__ == "__main__":
