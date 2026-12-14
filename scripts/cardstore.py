@@ -207,6 +207,8 @@ class CardStore:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self._held = False
+        self._lock_identity: tuple[int, int] | None = None
+        self._session = False
 
     # paths ------------------------------------------------------------------
 
@@ -232,8 +234,8 @@ class CardStore:
         if self._check_dir(self.root):
             self._check_dir(self.archive_dir)
             info = _lstat(self.root / LOCK_NAME)
-            if info is not None and not stat.S_ISREG(info.st_mode):
-                raise CardError(f"{self.root / LOCK_NAME} must be a regular file")
+            if info is not None and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != 0):
+                raise CardError(f"{self.root / LOCK_NAME} must be an empty, unlinked regular file")
 
     def _same_directories(self, identity: dict[Path, tuple[int, int]]) -> bool:
         """True only if root and archive/ are still the real directories recorded (never follows a swapped path)."""
@@ -327,16 +329,45 @@ class CardStore:
 
     @contextlib.contextmanager
     def locked(self) -> Iterator[None]:
+        """Take the store lock. Inside `session()` a nested call re-checks the lock file and takes no second flock."""
+        if self._held:
+            if not self._session:
+                raise CardError("the store lock is already held")
+            self._check_tree()
+            info = _lstat(self.root / LOCK_NAME)
+            if info is None or (info.st_dev, info.st_ino) != self._lock_identity:
+                raise CardError(f"{self.root / LOCK_NAME} was replaced while the store lock was held")
+            yield
+            return
+        self._check_tree()
+        entered = False
+        try:
+            with state.locked(self.root) as identity:
+                entered = True
+                self._check_tree()
+                self._held = True
+                self._lock_identity = identity
+                try:
+                    yield
+                finally:
+                    self._held = False
+                    self._lock_identity = None
+        except state.UnsafeFileError as exc:
+            if entered:
+                raise
+            raise CardError(str(exc)) from exc
+
+    @contextlib.contextmanager
+    def session(self) -> Iterator[None]:
+        """Hold the store lock across several calls: nested `locked()` on this instance re-checks, never re-locks."""
         if self._held:
             raise CardError("the store lock is already held")
-        self._check_tree()
-        with state.locked(self.root):
-            self._check_tree()
-            self._held = True
+        with self.locked():
+            self._session = True
             try:
                 yield
             finally:
-                self._held = False
+                self._session = False
 
     def write(self, path: Path, text: str) -> None:
         """Atomic write; the caller holds the lock."""
@@ -351,15 +382,10 @@ class CardStore:
         info = _lstat(path)
         if info is not None and not stat.S_ISREG(info.st_mode):
             raise CardError(f"{path} is not a regular file")
-        temporary = path.with_name(path.name + ".tmp")
-        if os.path.lexists(temporary):
-            temporary.unlink()
         try:
             state.write_atomic(path, text)
-        except Exception:
-            with contextlib.suppress(OSError):
-                temporary.unlink()
-            raise
+        except state.UnsafeFileError as exc:
+            raise CardError(str(exc)) from exc
 
     def _place(self, card: Card) -> Path:
         return self.archive_path(card.id) if card.status == "done" else self.live_path(card.id)
@@ -391,10 +417,14 @@ class CardStore:
             info = _lstat(temporary)
             if info is None or not stat.S_ISREG(info.st_mode):
                 raise CardError(f"{temporary} is not a regular file")
-            temporary.unlink()
+            if not state.unlink_if_same(temporary, (info.st_dev, info.st_ino)):
+                raise CardError(f"{temporary} changed while it was removed")
         linked = False
+        identity: tuple[int, int] | None = None
         try:
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            opened = os.fstat(descriptor)
+            identity = (opened.st_dev, opened.st_ino)
             with os.fdopen(descriptor, "wb") as handle:
                 handle.write(text.encode("utf-8"))
                 handle.flush()
@@ -405,13 +435,15 @@ class CardStore:
                 raise CardError(f"{path} already exists") from exc
             linked = True
             created = os.lstat(path)
-            temporary.unlink()
+            if not state.unlink_if_same(temporary, identity):
+                raise CardError(f"{temporary} changed before it was removed")
         except BaseException:
-            with contextlib.suppress(OSError):
-                temporary.unlink()
-            if linked:
+            if identity is not None:
                 with contextlib.suppress(OSError):
-                    path.unlink()
+                    state.unlink_if_same(temporary, identity)
+                if linked:
+                    with contextlib.suppress(OSError):
+                        state.unlink_if_same(path, identity)
             raise
         LOG.info("card file created: %s", path)
         return created.st_dev, created.st_ino
@@ -450,6 +482,9 @@ class CardStore:
         created, are removed and the original error propagates; live files are never touched on failure.
         The rollback runs only while the root and `archive/` still lstat as the same real directories
         (device, inode) recorded before the writes, else it skips every step; each step ignores OSError.
+        Every removal is by recorded identity (`state.unlink_if_same`); a swapped file is kept. If a live card
+        was swapped, the call raises after the copies were written: earlier cards stay archived, the swapped
+        one is live and archived, and `find` refuses it (fail closed).
         Not atomic across files: a crash between the writes and the unlinks leaves a card both live and
         archived, which `find` refuses (no text is lost).
         """
@@ -461,7 +496,7 @@ class CardStore:
         for card_id in ids:
             self._require_card(card_id)
         with self.locked():
-            plan: list[tuple[Path, str, str]] = []
+            plan: list[tuple[Path, str, str, tuple[int, int]]] = []
             for card_id, change in changes:
                 path, card, text = self.read(card_id)
                 if path.parent == self.archive_dir:
@@ -469,8 +504,9 @@ class CardStore:
                 new_card, new_text = self._changed(card, text, change)
                 if new_card.status != "done":
                     raise CardError("an archived card must have status done")
-                plan.append((path, card_id, new_text))
-            created: list[Path] = []
+                live = os.lstat(path)
+                plan.append((path, card_id, new_text, (live.st_dev, live.st_ino)))
+            created: list[tuple[Path, tuple[int, int]]] = []
             made_archive = False
             identity: dict[Path, tuple[int, int]] = {}
             try:
@@ -488,16 +524,19 @@ class CardStore:
                         info = _lstat(directory)
                         if info is not None:
                             identity[directory] = (info.st_dev, info.st_ino)
-                for _, card_id, new_text in plan:
+                for _, card_id, new_text, _ in plan:
                     target = self.archive_path(card_id)
                     self.write(target, new_text)
-                    created.append(target)
+                    copy = _lstat(target)
+                    if copy is None or not stat.S_ISREG(copy.st_mode):
+                        raise CardError(f"{target} is not a regular file")
+                    created.append((target, (copy.st_dev, copy.st_ino)))
                 self._check_tree()
             except BaseException:
                 if self._same_directories(identity):
-                    for target in created:
+                    for target, copy_identity in created:
                         with contextlib.suppress(OSError):
-                            target.unlink()
+                            state.unlink_if_same(target, copy_identity)
                     if made_archive:
                         with contextlib.suppress(OSError):
                             self.archive_dir.rmdir()
@@ -505,6 +544,7 @@ class CardStore:
                     LOG.warning("archive_many rollback skipped: %s or %s changed identity", self.root,
                                 self.archive_dir)
                 raise
-            for path, _, _ in plan:
-                path.unlink()
-            return [new_text for _, _, new_text in plan]
+            for path, card_id, _, live_identity in plan:
+                if not state.unlink_if_same(path, live_identity):
+                    raise CardError(f"live card {card_id!r} changed before it was removed")
+            return [new_text for _, _, new_text, _ in plan]
