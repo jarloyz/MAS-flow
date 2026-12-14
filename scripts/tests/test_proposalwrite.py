@@ -131,6 +131,15 @@ class ProposalWriteTest(unittest.TestCase):
         result = self.run_with('{"café": 1, "café": 2}'.encode("utf-8"))
         self.assertTrue(result["summary"].isascii(), result["summary"])
 
+    def test_cut_never_splits_an_escape(self):
+        key = "é" * 10240
+        result = self.run_with(('{"%s": 1, "%s": 2}' % (key, key)).encode("utf-8"))
+        self.assertEqual(result["status"], "rejected")
+        shown = result["summary"][len("proposal refused: "):]
+        self.assertTrue(shown.isascii(), shown)
+        self.assertIn("\\xe9", shown)
+        self.assertNotIn("\\", shown.replace("\\xe9", ""), shown[-12:])
+
     def test_tty_stdin_refused(self):
         stream = _Stream(GOOD)
         stream.tty = True

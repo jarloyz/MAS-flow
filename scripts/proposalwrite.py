@@ -61,7 +61,7 @@ def run(state_dir: Path, stream: BinaryIO) -> dict:
         intakeapply.parse_proposal(raw)
     except intakeapply.ProposalError as exc:
         text = str(exc)
-        shown = text.encode("ascii", "backslashreplace").decode("ascii")[:ERROR_LIMIT]
+        shown = text[:ERROR_LIMIT].encode("ascii", "backslashreplace").decode("ascii")
         return _envelope("rejected", f"proposal refused: {shown}", {"problems": [text]}, "proposal: not a valid proposal")
     try:
         directory = os.lstat(state_dir)

@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -463,6 +464,21 @@ class CardDigestTest(SealCase):
                 self.assertRefused("is unreadable")
         self.board.write_text(BOARD, encoding="utf-8")
         self.assertSealed()
+
+    def test_card_digest_refuses_a_fifo_without_blocking(self) -> None:
+        self.board.unlink()
+        os.mkfifo(self.board)
+        outcome: list[str] = []
+        worker = threading.Thread(target=lambda: outcome.append(planseal.card_digest(self.state, PLAN)), daemon=True)
+        worker.start()
+        worker.join(5)
+        if worker.is_alive():
+            # unblock the stuck open so the daemon thread ends, then fail
+            descriptor = os.open(self.board, os.O_WRONLY | os.O_NONBLOCK)
+            os.close(descriptor)
+            worker.join(5)
+            self.fail("card_digest blocked on a FIFO")
+        self.assertEqual(["unreadable"], outcome)
 
     def test_card_digest_does_not_follow_symlink(self) -> None:
         elsewhere = self.root / "elsewhere.md"
