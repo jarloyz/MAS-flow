@@ -253,6 +253,25 @@ class RenderTest(unittest.TestCase):
             sys.argv = argv
         self.assertEqual(raised.exception.code, 0)
 
+    def test_board_is_a_cli_command(self):
+        argv = sys.argv
+        sys.argv = ["masflow.py", "board", "--help"]
+        try:
+            with self.assertRaises(SystemExit) as raised, contextlib.redirect_stdout(io.StringIO()):
+                masflow.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(raised.exception.code, 0)
+
+    def test_masflow_docs_placeholder_is_the_docs_dir(self):
+        ws = workspace([], ["claude-code"])
+        values = masflow.placeholder_values(ws, masflow.resolve_agents(ws))
+        docs = Path(values["MASFLOW_DOCS"])
+        self.assertEqual(values["MASFLOW_DOCS"], str(masflow.MASFLOW_DIR / "docs"))
+        self.assertTrue(docs.is_absolute())
+        self.assertTrue(docs.is_dir())
+        self.assertTrue((docs / "planning-lane.md").is_file())
+
 
 class ParallelSlicesTest(unittest.TestCase):
     def test_sequential_by_default(self):
@@ -312,7 +331,7 @@ class ProtocolConsistencyTest(unittest.TestCase):
 
     def test_pipeline_commands_in_prompts_exist_in_the_cli(self):
         known = {"status", "check", "stats", "log", "git", "checks", "verify", "archive-story", "related-tests", "sync", "init",
-             "hygiene", "hygiene-accept", "hygiene-override", "panel", "plan-base", "plan-seal"}
+             "hygiene", "hygiene-accept", "hygiene-override", "panel", "plan-base", "plan-seal", "board"}
         git_operations = {"create-branch", "commit-slice", "rollback-slice", "push-branch", "merge-story"}
         for path in CORE:
             text = path.read_text(encoding="utf-8")
