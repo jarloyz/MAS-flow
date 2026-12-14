@@ -151,7 +151,7 @@ class RuleTest(ApplyCase):
         ok = self.run_apply(closes=[{"card": "A", "evidence": "move to done, shipped in abc1234"}])
         self.assertEqual(ok["status"], "success")
         self.assertEqual(ok["data"]["changes"]["closes"],
-                         [{"card": "A", "evidence": "move to done, shipped in abc1234"}])
+                         [{"card": "A", "title": "T", "evidence": "move to done, shipped in abc1234"}])
 
     def test_close_evidence_without_done_marker_rejected(self):
         self.add("A", title="Add the widget", body="  - 2026-01-01 started the widget\n")
@@ -314,9 +314,9 @@ class OrderAndDryRunTest(ApplyCase):
         self.assertNotIn("X", data["order"])
         self.assertIn("Z", data["order"])
         self.assertEqual(data["groups"], [{"name": "g1", "cards": ["A", "B"]}, {"name": "g2", "cards": ["C", "D"]}])
-        self.assertEqual(data["changes"]["merges"], [{"card": "M", "into": "D"}])
+        self.assertEqual(data["changes"]["merges"], [{"card": "M", "title": "T", "into": "D", "into_title": "T"}])
         self.assertEqual(data["changes"]["notes"], [{"card": "D", "text": "absorbe M"}])
-        self.assertEqual(data["changes"]["closes"], [{"card": "X", "evidence": "move to done"}])
+        self.assertEqual(data["changes"]["closes"], [{"card": "X", "title": "T", "evidence": "move to done"}])
         self.assertEqual(data["debt"], [{"card": "Z", "cap": CAP, "reason": "later"}])
         self.assertEqual(data["human_sessions"], [{"cards": ["A", "B"], "reason": "decide"}])
         fields = data["changes"]["fields"]

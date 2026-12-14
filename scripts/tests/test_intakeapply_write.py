@@ -227,21 +227,50 @@ class RefusalWritesNothingTest(WriteCase):
         shown = json.loads(plan_text)
         data = self.dry()["data"]
         self.assertEqual(shown, data)
-        for needle in ("A", "phase", "now", "prio", "absorbe N", "evidence", EVIDENCE, "park it", "CAP-CARDS-01",
+        for needle in ("phase", "now", "prio", "absorbe N", "evidence", EVIDENCE, "park it", "CAP-CARDS-01",
                        data["digest"], str(self.path.absolute())):
             self.assertIn(needle, question)
         self.assertEqual(typed, f"APPLY {data['digest']}")
 
     def test_confirm_text_is_ascii_escaped(self):
         self.add("E", title=f"Evil {RLO}title")
-        self.propose(cards=[{"id": "E", "phase": "now", "group": f"g{RLO}x"}], closes=[])
+        self.add("M", title=f"Target {RLO}end")
+        self.add("C", title=f"Gamma {RLO}done " + "z" * 100, body=f"Work: {EVIDENCE}\n")
+        self.propose(cards=[{"id": "A", "phase": "now", "group": f"g{RLO}x"}],
+                     merges=[{"card": "E", "into": "M"}], closes=[{"card": "C", "evidence": EVIDENCE}])
         stub = Confirm(False)
         result = self.apply(stub)
         self.assertEqual(result["status"], "rejected", result["summary"])
         question = stub.calls[0][1]
         self.assertNotIn(RLO, question)
         question.encode("ascii")
+        self.assertIn("Evil \\u202etitle", question)
+        self.assertIn("Target \\u202eend", question)
+        self.assertIn("Gamma \\u202edone", question)
+        self.assertNotIn("z" * 80, question)
         self.assertEqual(result["data"].get("problems"), None)
+
+    def test_retitled_card_during_confirm_writes_nothing(self):
+        self.add("C", title="Gamma", body=f"Work: {EVIDENCE}\n")
+        self.propose(closes=[{"card": "C", "evidence": EVIDENCE}])
+        before_title = "Gamma changed"
+        result = self.apply(Confirm(True, hook=lambda: self.add("C", title=before_title, body=f"Work: {EVIDENCE}\n")))
+        self.assertEqual(result["status"], "rejected")
+        self.assertTrue((self.cards / "C.md").exists())
+
+    def test_view_unreadable_writes_nothing(self):
+        before = snapshot(self.state)
+        with mock.patch.object(boardview, "expected", side_effect=ValueError("bad view")):
+            result = self.apply(Confirm())
+        self.assertEqual(result["status"], "needs_human")
+        self.assertEqual(snapshot(self.state), before)
+
+    def test_stale_classified_value_is_kept_in_a_note(self):
+        self.add("Z", phase="later", classified="2020-01-01")
+        self.propose(cards=[{"id": "Z", "phase": "now"}])
+        self.assertEqual(self.apply(Confirm())["status"], "success")
+        text = (self.cards / "Z.md").read_text(encoding="utf-8")
+        self.assertIn("classified: classified 2020-01-01 ->", text)
 
     def test_store_changed_during_confirm_writes_nothing(self):
         def change() -> None:

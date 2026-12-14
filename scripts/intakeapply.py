@@ -49,6 +49,7 @@ _NO_PRIO = 10 ** 7
 _NO_AGE = "9999-12-31"
 _EDITABLE = ("inbox", "ready")
 _ECHO_LIMIT = 80
+_TITLE_LIMIT = 80
 MERGE_NOTE = "absorbe {card}"
 
 
@@ -477,8 +478,10 @@ def plan(raw: bytes, state_dir: Path, phases: object) -> dict:
         "changes": {
             "fields": changes_fields,
             "notes": [{"card": target, "text": MERGE_NOTE.format(card=card)} for card, target in sorted(merges, key=lambda m: (m[1], m[0]))],
-            "merges": [{"card": card, "into": target} for card, target in sorted(merges)],
-            "closes": [{"card": card, "evidence": evidence} for card, evidence in sorted(closes)],
+            "merges": [{"card": card, "title": opens[card].title[:_TITLE_LIMIT], "into": target,
+                        "into_title": opens[target].title[:_TITLE_LIMIT]} for card, target in sorted(merges)],
+            "closes": [{"card": card, "title": opens[card].title[:_TITLE_LIMIT], "evidence": evidence}
+                       for card, evidence in sorted(closes)],
         },
         "debt": [{"card": card, "cap": cap, "reason": reason} for card, cap, reason in sorted(debt)],
         "unknown": sorted(unknown),
@@ -522,9 +525,14 @@ def run(state_dir: Path, path: Path, phases: object, approve: str | None = None,
 # --------------------------------------------------------------------------- writing
 
 def _operations(store: CardStore, data: dict, phases: object, day: str) -> list[dict]:
-    """The ordered board calls of a plan: fields and notes, then the merge notes, then every close."""
+    """The ordered board calls of a plan: fields and notes, then the merge notes, then every close.
+
+    `classified=<day>` is stamped only on cards that have a field change (the plan lists no other); a stored
+    `classified` that differs from `day` is kept in an old-value note first.
+    """
     changes = data["changes"]
     operations: list[dict] = []
+    stored = {card.id: _fields_of(card) for _, card in store.cards(include_archive=False)}
     touched: dict[str, list[dict]] = {}
     for change in changes["fields"]:
         touched.setdefault(change["card"], []).append(change)
@@ -538,6 +546,11 @@ def _operations(store: CardStore, data: dict, phases: object, day: str) -> list[
             operations.append({"kind": "field", "card": card, "label": f"set {card} {change['field']}",
                                "call": lambda card=card, assignment=assignment:
                                board.set_field(store, card, assignment, day, phases)})
+        previous = stored.get(card, {}).get("classified")
+        if previous and previous != day:
+            text = f"classified: classified {previous} -> {day}"
+            operations.append({"kind": "note", "card": card, "label": f"note {card}",
+                               "call": lambda card=card, text=text: board.note(store, card, text, day)})
         operations.append({"kind": "field", "card": card, "label": f"set {card} classified",
                            "call": lambda card=card: board.set_field(store, card, f"classified={day}", day, phases)})
     for item in changes["notes"]:
