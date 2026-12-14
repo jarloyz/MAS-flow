@@ -646,7 +646,13 @@ def _create_all(state_dir: Path, store: CardStore, proved: _Proved, created: dic
 
 
 def _write_cards(state_dir: Path, proved: _Proved, backup: Path) -> tuple[str, dict]:
-    """Steps 5 of `apply`: (outcome, envelope). Anything written is removed again on failure."""
+    """Steps 5 of `apply`: (outcome, envelope). Anything written is removed again on failure.
+
+    An Exception during the writes becomes a `rolled_back` envelope. A KeyboardInterrupt or SystemExit is rolled
+    back the same way and then re-raised unchanged: `apply` lets it propagate, so no `board_migrate` event is
+    written for it. Residual (low): an interrupt landing after `create_new` returned but before `_create_all`
+    stores the identity leaves that one file; `find` and hygiene still see it and nothing pre-existing is lost.
+    """
     data = proved.data
     store = CardStore(state_dir / "cards")
     created: dict[Path, tuple[int, int]] = {}
@@ -657,9 +663,11 @@ def _write_cards(state_dir: Path, proved: _Proved, backup: Path) -> tuple[str, d
             if cause is None:
                 try:
                     _create_all(state_dir, store, proved, created, archive_made)
-                except Exception as exc:  # any failure after the first write: undo exactly what was created
+                except BaseException as exc:  # any failure or interrupt after the first write: undo what was created
                     _rollback(created, store.archive_dir, archive_made[0] if archive_made else None)
-                    LOG.warning("board migration rolled back: %s", exc)
+                    LOG.warning("board migration rolled back: %r", exc)
+                    if not isinstance(exc, Exception):
+                        raise
                     data["leftovers"] = _leftovers(state_dir, backup)
                     return "rolled_back", envelope("needs_human", f"migration rolled back: {exc}", data)
     except (hygiene.HygieneError, CardError, OSError) as exc:

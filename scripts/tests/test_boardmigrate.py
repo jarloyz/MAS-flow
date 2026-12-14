@@ -412,6 +412,46 @@ class ApplyTest(MigrateCase):
         self.assertEqual(kept, (self.cards / "X-FOLLOWUPS.md").read_bytes())
         self.assertIn("[X-FOLLOWUPS]", (self.state / "board.md").read_text("utf-8"))
 
+    def _failing_second_create(self, error: BaseException):
+        real = cardstore.CardStore.create_new
+        calls: list[Path] = []
+
+        def wrapper(store, path, text):
+            calls.append(path)
+            if len(calls) == 2:
+                raise error
+            return real(store, path, text)
+
+        return mock.patch.object(cardstore.CardStore, "create_new", wrapper)
+
+    def _own_files(self) -> set[str]:
+        return {name for name in tree(self.cards) if name != ".lock"}
+
+    def test_keyboard_interrupt_mid_write_rolls_back_and_reraises(self) -> None:
+        board.followup(cardstore.CardStore(self.cards), "X", "a note", {}, sev="med")
+        before = tree(self.state)
+        before_cards = self._own_files()
+        with self._failing_second_create(KeyboardInterrupt()):
+            with self.assertRaises(KeyboardInterrupt):
+                self.apply()
+        self.assertEqual(before_cards, self._own_files())
+        self.assertFalse((self.cards / "view.json").exists())
+        self.assertFalse((self.cards / "archive").exists())
+        after = tree(self.state)
+        for name, content in before.items():
+            self.assertEqual(content, after.get(name), name)
+        self.assertEqual([], self.events())
+
+    def test_exception_mid_write_still_returns_rolled_back_envelope(self) -> None:
+        board.followup(cardstore.CardStore(self.cards), "X", "a note", {}, sev="med")
+        before_cards = self._own_files()
+        with self._failing_second_create(OSError("disk full")):
+            result = self.apply()
+        self.assertEqual("needs_human", result["status"], result)
+        self.assertTrue(result["summary"].startswith("migration rolled back"), result)
+        self.assertEqual(before_cards, self._own_files())
+        self.assertFalse((self.cards / "archive").exists())
+
     def test_apply_proves_before_asking(self) -> None:
         called: list = []
 
