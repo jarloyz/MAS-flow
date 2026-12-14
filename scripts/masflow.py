@@ -37,6 +37,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -696,6 +697,14 @@ def cmd_sync(ws: Workspace) -> None:
         changes += RUNTIMES[runtime](ws, agents, values)
     print(f"masflow: {len(agents)} agents resolved ({', '.join(sorted(agents))})")
     print("\n".join(f"  updated {c}" for c in changes) if changes else "  everything up to date")
+    try:
+        state_is_dir = stat.S_ISDIR(os.lstat(ws.state_dir).st_mode)
+    except OSError:
+        state_is_dir = False
+    if not state_is_dir:
+        print(f"masflow: {ws.state_dir} is not a directory; .gitignore not installed (run init)")
+    elif install_state_gitignore(ws.state_dir) == "created":
+        print(f"masflow: created {ws.state(STATE_GITIGNORE).relative_to(ws.root)}")
 
 
 def read_handoff(ws: Workspace) -> tuple[dict, str]:
@@ -1354,13 +1363,13 @@ def install_state_gitignore(state_dir: Path) -> str:
             handle.write(text)
         return "created"
     if target.is_symlink() or not target.is_file():
-        outcome = "missing_rule"
-    else:
-        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
-        outcome = "present" if any(line.strip() == "index.sqlite*" for line in lines) else "missing_rule"
-    if outcome == "missing_rule":
-        print(f"masflow: {target} exists without the index.sqlite rule; add it by hand")
-    return outcome
+        print(f"masflow: {target} is not a regular file; nothing was written")
+        return "missing_rule"
+    lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    if any(line.strip() == "index.sqlite*" for line in lines):
+        return "present"
+    print(f"masflow: {target} exists without the index.sqlite rule; add it by hand")
+    return "missing_rule"
 
 
 def cmd_init(root: Path, interactive: bool) -> None:
@@ -1396,8 +1405,6 @@ def cmd_init(root: Path, interactive: bool) -> None:
         if not target.exists():
             target.write_text((TEMPLATES_DIR / template).read_text(encoding="utf-8"), encoding="utf-8")
             print(f"masflow: created {target.relative_to(root)}")
-    if install_state_gitignore(ws.state_dir) == "created":
-        print(f"masflow: created {ws.state(STATE_GITIGNORE).relative_to(root)}")
     if new_workspace and not ws.state(hygiene.BASELINE_NAME).exists():
         try:
             hygiene.accept(ws.state_dir, {}, [], hygiene.enabled_rules(config),

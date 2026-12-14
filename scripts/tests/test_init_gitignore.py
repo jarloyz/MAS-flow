@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -89,6 +91,75 @@ class StateGitignoreCase(unittest.TestCase):
         self.assertIn("index.sqlite*", (state / ".gitignore").read_text())
         for name, data in others.items():
             self.assertEqual((state / name).read_bytes(), data, name)
+
+    def sync(self) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--workspace", str(self.root), "sync"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=60,
+        )
+
+    def test_sync_installs_gitignore_in_existing_workspace(self):
+        run_init(self.root)
+        state = self.root / ".masflow"
+        self.assertTrue((state / ".gitignore").exists())
+        others = {p.name: p.read_bytes() for p in state.iterdir() if p.is_file() and p.name != ".gitignore"}
+        (state / ".gitignore").unlink()
+        self.sync()
+        template = (SCRIPT.parent.parent / "templates" / "state.gitignore").read_bytes()
+        self.assertEqual((state / ".gitignore").read_bytes(), template)
+        for name, data in others.items():
+            self.assertEqual((state / name).read_bytes(), data, name)
+
+    def test_sync_keeps_existing_gitignore_bytes(self):
+        run_init(self.root)
+        target = self.root / ".masflow" / ".gitignore"
+        target.write_bytes(b"other\n")
+        result = self.sync()
+        self.assertEqual(target.read_bytes(), b"other\n")
+        self.assertIn("add it by hand", result.stdout)
+        target.write_bytes(b"other\nindex.sqlite*\n")
+        result = self.sync()
+        self.assertEqual(target.read_bytes(), b"other\nindex.sqlite*\n")
+        self.assertNotIn(".gitignore", result.stdout)
+
+    def test_sync_reports_non_regular_gitignore(self):
+        run_init(self.root)
+        target = self.root / ".masflow" / ".gitignore"
+        outside = self.root / "outside.txt"
+        outside.write_bytes(b"keep\n")
+
+        target.unlink()
+        target.symlink_to(outside)
+        self.assertIn("not a regular file", self.sync().stdout)
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(outside.read_bytes(), b"keep\n")
+
+        target.unlink()
+        missing = self.root / "absent.txt"
+        target.symlink_to(missing)
+        self.assertIn("not a regular file", self.sync().stdout)
+        self.assertTrue(target.is_symlink())
+        self.assertFalse(missing.exists())
+
+        target.unlink()
+        target.mkdir()
+        self.assertIn("not a regular file", self.sync().stdout)
+        self.assertTrue(target.is_dir())
+        self.assertEqual(list(target.iterdir()), [])
+        target.rmdir()
+
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(target)
+            self.assertIn("not a regular file", self.sync().stdout)
+            self.assertTrue(stat.S_ISFIFO(os.lstat(target).st_mode))
+
+    def test_sync_without_state_dir_creates_nothing(self):
+        run_init(self.root)
+        state = self.root / ".masflow"
+        shutil.rmtree(state)
+        result = self.sync()
+        self.assertFalse(state.exists())
+        self.assertIn("not installed", result.stdout)
 
 
 if __name__ == "__main__":
