@@ -1320,19 +1320,37 @@ def cmd_panel(ws: Workspace, args: argparse.Namespace) -> None:
 
 
 def cmd_stats(ws: Workspace, args: argparse.Namespace) -> None:
-    events = state.read_events(ws.state_dir)
+    import gateyield  # lazy: only `stats` needs it
+
+    try:
+        events = state.read_events(ws.state_dir)
+    except UnicodeDecodeError as exc:
+        message = gateyield.ascii_only(f"events.jsonl refused: not valid UTF-8: {exc}")
+        emit(gitops.envelope("error", message, None, message), ascii_only=True)
+    events = [e for e in events if isinstance(e, dict) and isinstance(e.get("story"), (str, type(None)))
+              and isinstance(e.get("status"), (str, type(None)))]
     if args.days:
         cutoff = datetime.now().astimezone().timestamp() - args.days * 86400
         events = [e for e in events if (when := stats.parse_time(e.get("ts", ""))) and when.timestamp() >= cutoff]
+    escapes = gateyield.read_escapes(ws.state_dir)
+    rows = gateyield.gate_yield(events)
+    mapped, others = gateyield.attribute(escapes, [row["gate"] for row in rows])
+    rows = gateyield.gate_yield(events, mapped)
     report = {
         "stories": stats.story_stats(events),
         "gates": stats.gate_stats(events),
         "log": stats.log_stats(read_handoff(ws)[1]) if ws.state("handoff.md").exists() else {},
         "budgets": state.budget_problems(ws.state_dir, ws.config),
+        "gate_yield": rows,
+        "escapes": {"sources": escapes["sources"], "by_gate": others, "unattributed": escapes["unattributed"]},
+        "evidence_table": gateyield.evidence_table(rows),
     }
     directory = stats.transcripts_dir(ws.root, args.transcripts)
     report["transcripts"] = stats.transcript_stats(directory, args.days) if directory else None
-    print(json.dumps(report, indent=2, ensure_ascii=False) if args.json else stats.render(report))
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=True))
+    else:
+        print(gateyield.ascii_only(stats.render(report) + "\n\n" + gateyield.render_text(rows, report["escapes"], stats.table)))
 
 
 def board_counts(ws: Workspace) -> dict[str, int]:
@@ -1823,9 +1841,10 @@ def main() -> None:
             return
         {"sync": cmd_sync, "status": cmd_status, "check": cmd_check, "archive-story": cmd_archive}[args.command](ws)
     except state.EventLogError as exc:
-        refuse(f"events.jsonl refused: {exc}")
+        emit(gitops.envelope("error", f"events.jsonl refused: {exc}", None, f"events.jsonl refused: {exc}"), ascii_only=True)
     except state.UnsafeFileError as exc:
-        refuse(f"unsafe state file refused: {exc}")
+        emit(gitops.envelope("error", f"unsafe state file refused: {exc}", None, f"unsafe state file refused: {exc}"),
+             ascii_only=True)
 
 
 if __name__ == "__main__":
