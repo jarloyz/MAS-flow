@@ -1327,11 +1327,12 @@ def cmd_stats(ws: Workspace, args: argparse.Namespace) -> None:
     except UnicodeDecodeError as exc:
         message = gateyield.ascii_only(f"events.jsonl refused: not valid UTF-8: {exc}")
         emit(gitops.envelope("error", message, None, message), ascii_only=True)
-    events = [e for e in events if isinstance(e, dict) and isinstance(e.get("story"), (str, type(None)))
-              and isinstance(e.get("status"), (str, type(None)))]
+    events = [e for e in events if isinstance(e, dict)]
     if args.days:
         cutoff = datetime.now().astimezone().timestamp() - args.days * 86400
         events = [e for e in events if (when := stats.parse_time(e.get("ts", ""))) and when.timestamp() >= cutoff]
+    scoped = events  # human waits, contacts and windows also read events whose story is not a string
+    events = [e for e in events if isinstance(e.get("story"), (str, type(None))) and isinstance(e.get("status"), (str, type(None)))]
     escapes = gateyield.read_escapes(ws.state_dir)
     rows = gateyield.gate_yield(events)
     mapped, others = gateyield.attribute(escapes, [row["gate"] for row in rows])
@@ -1346,11 +1347,17 @@ def cmd_stats(ws: Workspace, args: argparse.Namespace) -> None:
         "evidence_table": gateyield.evidence_table(rows),
     }
     directory = stats.transcripts_dir(ws.root, args.transcripts)
-    report["transcripts"] = stats.transcript_stats(directory, args.days) if directory else None
+    loaded = stats.read_transcripts(directory) if directory else None
+    report["transcripts"] = stats.transcript_stats(directory, args.days, loaded) if directory else None
+    report["human_waits"] = stats.human_waits(scoped)
+    report["human_contacts"] = stats.human_contacts(scoped)
+    report["tokens_per_story"] = (stats.tokens_per_story(stats.story_windows(scoped), stats.token_records(loaded, args.days))
+                                  if loaded else None)
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=True))
     else:
-        print(gateyield.ascii_only(stats.render(report) + "\n\n" + gateyield.render_text(rows, report["escapes"], stats.table)))
+        print(gateyield.ascii_only(stats.render(report) + "\n\n" + gateyield.render_text(rows, report["escapes"], stats.table)
+                                      + "\n\n" + stats.render_story(report)))
 
 
 def board_counts(ws: Workspace) -> dict[str, int]:
