@@ -174,12 +174,12 @@ def _read_kind(path: str) -> tuple[str, bool]:
 
 
 def _usage_row(entry: dict, when: datetime) -> tuple | None:
-    """(when, message id, 4 token ints, type) of an assistant record, or None when its usage is unusable."""
+    """(when, message id as recorded, 4 token ints, type) of an assistant record, or None when its usage is unusable."""
     message = entry.get("message")
     if not isinstance(message, dict):
         return None
     usage, message_id = message.get("usage"), message.get("id")
-    if not isinstance(usage, dict) or not isinstance(message_id, str):
+    if not isinstance(usage, dict):
         return None
     values = []
     for kind in TOKEN_KINDS:
@@ -222,7 +222,8 @@ def _read_transcript(path: str, kind: str) -> Transcript:
                 continue
             when = parse_time(entry.get("timestamp")) if isinstance(entry, dict) else None
             if when is None:
-                skipped += 1
+                if not isinstance(entry, dict) or entry.get("type") == "assistant":
+                    skipped += 1
                 continue
             first = first or when
             if previous is not None:
@@ -239,8 +240,11 @@ def _read_transcript(path: str, kind: str) -> Transcript:
                 skipped += 1
                 continue
             peak = max(peak, row[2] + row[4] + row[5])
-            output[row[1]] = row[3]
-            rows.setdefault(row[1], row)
+            output[str(row[1])] = row[3]
+            if isinstance(row[1], str):
+                rows[row[1]] = row  # the last record of an id, as `output` keeps
+            else:
+                skipped += 1  # no dedupe key: counted in the stats above, left out of tokens per story
     return Transcript(kind, first, active, idle, peak, sum(output.values()), tuple(rows.values()), skipped)
 
 
@@ -355,7 +359,7 @@ def human_contacts(events: list) -> dict:
 
 
 def story_windows(events: list) -> list[dict]:
-    """[{story, start, end, open}]: first event of the story to its `archive_story` event, else to the last record.
+    """[{story, start, end, open}]: first event of the story to its successful `archive_story`, else to the last record.
 
     `end` is None while open. A record inside several windows belongs to the one that started last.
     """
@@ -363,7 +367,7 @@ def story_windows(events: list) -> list[dict]:
     archived: dict[str, list[datetime]] = {}
     for story, when, item in _story_events(events):
         starts.setdefault(story, when)
-        if item.get("agent") == "masflow" and item.get("mode") == "archive_story":
+        if item.get("agent") == "masflow" and item.get("mode") == "archive_story" and item.get("status") == "success":
             archived.setdefault(story, []).append(when)
     windows = []
     for story, start in starts.items():
@@ -409,7 +413,7 @@ def render(report: dict) -> str:
     if report.get("stories"):
         parts.append("Stories (from events.jsonl)\n" + table(
             ["story", "track", "lead h", "events", "slices closed", "rejected", "needs_human"],
-            [[_printable(s["story"]), s["track"] or "—", s["lead_hours"], s["events"], s["slices_closed"], s["rejected"], s["needs_human"]]
+            [[_printable(s["story"]), _printable(s["track"] or "—"), s["lead_hours"], s["events"], s["slices_closed"], s["rejected"], s["needs_human"]]
              for s in report["stories"]]))
     if report.get("gates"):
         parts.append("Gates — runs vs rejections (a gate that never rejects can run less often)\n" + table(

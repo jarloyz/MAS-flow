@@ -192,6 +192,13 @@ class PureFunctionsTest(unittest.TestCase):
         self.assertEqual((windows["B"]["open"], windows["B"]["end"]), (True, None))
         self.assertEqual(windows["C"]["start"], windows["C"]["end"])
 
+    def test_refused_archive_does_not_close_the_window(self):
+        events = [event("2026-01-01T10:00:00Z", "A", "planner"), event("2026-01-01T11:00:00Z", "A", "masflow", "needs_human", mode="archive_story"),
+                  event("2026-01-01T12:00:00Z", "A", "guard"), event("2026-01-01T13:00:00Z", "A", "masflow", "error", mode="archive_story"),
+                  event("2026-01-01T14:00:00Z", "A", "masflow", "success", mode="archive_story")]
+        self.assertEqual(stats.story_windows(events)[0]["end"].hour, 14)
+        self.assertTrue(stats.story_windows(events[:4])[0]["open"])
+
     def test_tokens_overlap_goes_to_the_window_that_started_last(self):
         t = lambda hour: datetime(2026, 1, 1, hour, tzinfo=timezone.utc)  # noqa: E731
         windows = [{"story": "A", "start": t(8), "end": None, "open": True}, {"story": "B", "start": t(10), "end": t(12), "open": False}]
@@ -260,6 +267,12 @@ class HumanCliTest(CliBase):
         recent = self.report("--days", "7")
         self.assertEqual(recent["human_contacts"]["per_story"], {"NEW": 1})
         self.assertEqual(recent["human_waits"]["count"], 0)
+
+    def test_track_with_newline_renders_on_one_line(self):
+        self.write_events([event("2026-01-01T10:00:00Z", "A", "planner", track="std\nFAKE row")])
+        output = self.text()
+        self.assertIn("std?FAKE row", output)
+        self.assertTrue(all(not line.lstrip().startswith("FAKE") for line in output.splitlines()), output)
 
     def test_story_with_newline_renders_on_one_line(self):
         story = "S1\nFAKE line"
@@ -438,6 +451,23 @@ class ReaderRecordsTest(CliBase):
     def test_invalid_utf8_is_replaced_not_fatal(self):
         report = self.read(b"\xff\xfe\n" + self.good())
         self.assertEqual((report["transcripts"]["skipped_records"], report["tokens_per_story"]["per_story"]["A"]["input_tokens"]), (1, 3))
+
+    def test_same_id_twice_uses_the_last_record_in_both_reports(self):
+        raw = (self.line(assistant("2026-01-01T11:00:00Z", "s", {"input_tokens": 1, "output_tokens": 5}))
+               + self.line(assistant("2026-01-01T11:00:01Z", "s", {"input_tokens": 1, "output_tokens": 9})))
+        report = self.read(raw)
+        self.assertEqual(report["tokens_per_story"]["per_story"]["A"]["output_tokens"], 9)
+        self.assertEqual(report["transcripts"]["agents"][0]["avg_output_tokens"], 9)
+
+    def test_assistant_without_str_id_keeps_old_output_and_peak_and_other_types_are_not_skipped(self):
+        raw = (self.line({"timestamp": "2026-01-01T11:00:00Z", "type": "assistant", "message": {"usage": {"input_tokens": 70, "output_tokens": 6}}})
+               + self.line(assistant("2026-01-01T11:00:01Z", 7, {"input_tokens": 20, "output_tokens": 4}))
+               + self.line({"type": "summary", "summary": "x"}) + self.line({"type": "file-history-snapshot"}))
+        report = self.read(raw)
+        agent = report["transcripts"]["agents"][0]
+        self.assertEqual((agent["avg_peak_context"], agent["avg_output_tokens"]), (70, 10))
+        self.assertEqual(report["transcripts"]["skipped_records"], 2)
+        self.assertEqual(report["tokens_per_story"]["per_story"]["A"]["output_tokens"], 0)
 
     def test_duplicate_message_id_counts_once(self):
         report = self.read(self.good("same", 4) + self.good("same", 4))
