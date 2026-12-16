@@ -64,7 +64,6 @@ def _parse(text: str) -> tuple[list[str], list[list]]:
             block_open = False
 
     for number, line in enumerate(lines):
-        kind = "text"
         if number == 0:
             entries.append([line, "text", False])
             continue
@@ -154,7 +153,7 @@ def _parse(text: str) -> tuple[list[str], list[list]]:
             expect_marker = False
         if block_open and line.strip():
             block_lines += 1
-        entries.append([line, kind, audience == "agents" or block_open])
+        entries.append([line, "text", audience == "agents" or block_open])
 
     if in_fence:
         problem("code fence not closed", _where(fence_heading if fence_heading is not None else heading))

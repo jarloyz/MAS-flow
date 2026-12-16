@@ -214,6 +214,24 @@ def run_command(command, ws: masflow.Workspace) -> tuple[int | str | None, str, 
     return code, out.getvalue(), err.getvalue()
 
 
+def expected_lines(source: str, audience: str) -> list[str]:
+    """The non-blank, placeholder-free text lines the audience must find in its prompt, in order."""
+    return [line for line in sharedroles.select(source, audience).split("\n") if line.strip() and "{{" not in line]
+
+
+def missing_lines(prompt: str, source: str, audience: str) -> list[str]:
+    """The expected lines (first 60 characters) not found in `prompt`, as an ordered subsequence of its lines."""
+    prompt_lines = prompt.split("\n")
+    position = 0
+    missing = []
+    for line in expected_lines(source, audience):
+        try:
+            position = prompt_lines.index(line, position) + 1
+        except ValueError:
+            missing.append(line[:60])
+    return missing
+
+
 def render(ws: masflow.Workspace, name: str) -> str:
     agents = masflow.resolve_agents(ws)
     return masflow.full_prompt(agents[name], masflow.placeholder_values(ws, agents), "ADAPTER")
@@ -423,8 +441,12 @@ class PromptsTest(unittest.TestCase):
         write_agent(ws.root, "guard", "extends: guard\ntools: [read]\n", "Project guard rules.")
         return ws
 
-    def rendered(self, tmp: Path) -> tuple[masflow.Workspace, dict[str, list[str]]]:
+    def rendered(self, tmp: Path, source: str | None = None) -> tuple[masflow.Workspace, dict[str, list[str]]]:
         ws = self.all_workspaces(tmp)
+        with mock.patch.object(masflow, "CORE_DIR", core_copy(tmp, source) if source is not None else masflow.CORE_DIR):
+            return ws, self.render_all(ws)
+
+    def render_all(self, ws: masflow.Workspace) -> dict[str, list[str]]:
         agents = masflow.resolve_agents(ws)
         values = masflow.placeholder_values(ws, agents)
         texts: dict[str, list[str]] = {}
@@ -434,22 +456,41 @@ class PromptsTest(unittest.TestCase):
             for adapter in (masflow.CLAUDE_ORCHESTRATOR_ADAPTER if agent.is_orchestrator else masflow.CLAUDE_AGENT_ADAPTER.format(shell=""),
                             masflow.OPENCODE_ORCHESTRATOR_ADAPTER if agent.is_orchestrator else masflow.OPENCODE_AGENT_ADAPTER):
                 texts.setdefault(agent.name, []).append(masflow.full_prompt(agent, values, adapter))
-        return ws, texts
+        return texts
 
     def test_every_agent_gets_the_whole_protocol(self):
-        expected = [line for line in source_text().split("\n") if line.strip() and "<!-- @" not in line and "{{" not in line]
-        self.assertGreater(len(expected), 100)
         with tempfile.TemporaryDirectory() as tmp:
-            _, texts = self.rendered(Path(tmp))
-            core = {"guard", "executor", "orchestrator"}
-            packs = {"executor_filament", "executor_laravel", "executor_shopify"}
-            project = {"scribe", "chief"}
-            self.assertTrue((core | packs | project) <= set(texts), sorted(texts))
-            for name, prompts in texts.items():
-                for prompt in prompts:
-                    lines = set(prompt.split("\n"))
-                    missing = [line[:60] for line in expected if line not in lines]
-                    self.assertEqual(missing, [], f"{name} lost protocol lines")
+            self.assert_whole_protocol(Path(tmp), source_text())
+
+    def test_whole_protocol_holds_with_agents_only_parts(self):
+        source = source_text()
+        source = source.replace("### Universal rules\n<!-- @all -->", "### Universal rules\n<!-- @agents -->")
+        line = "- A re-audit after a fix covers the fix diff plus the gate's own open findings, never the whole story again."
+        self.assertIn(line, source)
+        source = source.replace(line, f"<!-- @begin agents -->\n{line}\n<!-- @end -->", 1)
+        self.assertEqual(sharedroles.problems(source), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            texts = self.assert_whole_protocol(Path(tmp), source)
+            self.assertNotIn(line, texts["orchestrator"][0])
+            self.assertIn(line, texts["guard"][0])
+
+    def assert_whole_protocol(self, tmp: Path, source: str) -> dict[str, list[str]]:
+        _, texts = self.rendered(tmp, source)
+        core = {"guard", "executor", "orchestrator"}
+        packs = {"executor_filament", "executor_laravel", "executor_shopify"}
+        project = {"scribe", "chief"}
+        self.assertTrue((core | packs | project) <= set(texts), sorted(texts))
+        self.assertGreater(len(expected_lines(source, "agents")), 100)
+        for name, prompts in texts.items():
+            audience = "orchestrator" if name == "orchestrator" else "agents"
+            for prompt in prompts:
+                self.assertEqual(missing_lines(prompt, source, audience), [], f"{name} lost protocol lines")
+        victim = expected_lines(source, "agents")[50]
+        for name, prompts in texts.items():
+            if name != "orchestrator":
+                head, _, tail = prompts[0].rpartition(victim + "\n")
+                self.assertEqual(missing_lines(head + tail, source, "agents"), [victim[:60]], name)
+        return texts
 
     def test_no_marker_leaks(self):
         with tempfile.TemporaryDirectory() as tmp:
