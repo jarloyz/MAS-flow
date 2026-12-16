@@ -12,7 +12,20 @@ import masflow  # noqa: E402
 
 DOCS = masflow.MASFLOW_DIR / "docs"
 MARKER = "<!-- masflow:index v1 -->"
-FIRST_TEXT_LINE = "This document is split: read every area file listed below before using it."
+FIRST_TEXT_LINE = "This document is split: read the areas your agent rules select, or every area listed below if they select none."
+ARCHITECTURE_SENTENCE = ("Agents read the index plus the areas their agent rules select, or every listed area if the rules select none, "
+                         "so the binding rules stay the same.")
+OLD_READ_ALL = ("read every area file listed below before using it", "agents read every area listed in an index until METHOD-9c",
+                "the rule that reads every area", "Agents read every listed area before acting", "if you cannot tell",
+                "when they cannot tell")
+CONTEXT_NEEDLES = ("`masflow.py context --files <file> ...`", "It only reads and writes nothing",
+                   "a relative path is relative to the workspace root, and a file that does not exist yet is valid",
+                   "a file that matches no area makes that document load all its areas; an unsplit document loads whole",
+                   "a file in nested projects is matched under each of them, and a path that goes through a link is matched both as given and as its target",
+                   "bad input, such as an empty name, a directory, a `..` segment or a path over 64 parts, is `rejected`; broken state, or a matching cost over the budget, is `needs_human`. Nothing partial is returned",
+                   "area lines without the marker and without area files are refused by `context` and are not reported by `check`",
+                   "it does the same disk search as `check`, and returns the number of its warnings (`check_warnings`) and the areas it did not select that have one (`stale`)",
+                   "put them in the index, because an area is loaded only for the files it covers")
 GATE_SENTENCE = "`archive-story` and `hygiene-override` refuse while an area error exists, and the only way out is to fix the files."
 SKIPPED_DIRS = (".git", "node_modules", "vendor", ".venv", "__pycache__")
 ARCHIVE_NAMES = ("areas_archive/", "<document stem>.md", "<document stem>.original-<date>.md", "<document stem>.split-<date>/")
@@ -174,6 +187,28 @@ class AreaDocsTest(unittest.TestCase):
         self.assertEqual(human_only[0].count(GATE_SENTENCE), 1)
         self.assertEqual(self.protocol.count("archive-story (gated: areas, hygiene)"), 1)
         self.assertNotIn("archive-story (gated: hygiene)", self.protocol)
+
+    def test_read_all_rule_is_gone_from_the_docs(self) -> None:
+        architecture = read("architecture_context.md")
+        self.assertIn(FIRST_TEXT_LINE, self.guide)
+        self.assertEqual(len(self.guide.split("## Loading only the matching areas\n")), 2)
+        self.assertEqual(architecture.count(ARCHITECTURE_SENTENCE), 1)
+        for text in (self.guide, architecture):
+            for old in OLD_READ_ALL:
+                self.assertNotIn(old, text)
+
+    def test_guide_explains_the_context_command(self) -> None:
+        body = section(self.guide, "Loading only the matching areas")
+        self.assertNotIn("```", body)
+        for needle in CONTEXT_NEEDLES:
+            self.assertEqual(body.count(needle), 1, needle)
+        self.assertGreater(self.guide.index("## Loading only the matching areas"), self.guide.index("## What check reports"))
+        self.assertLess(self.guide.index("## Loading only the matching areas"), self.guide.index("## Way back"))
+
+    def test_architecture_context_states_the_selection_rule(self) -> None:
+        architecture = read("architecture_context.md")
+        self.assertEqual(architecture.count(ARCHITECTURE_SENTENCE), 1)
+        self.assertIn("(area-files.md)", architecture)
 
     def test_guide_commands_exist(self) -> None:
         commands = set(re.findall(r"masflow\.py ([a-z][a-z-]*)", self.guide))

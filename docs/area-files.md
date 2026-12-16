@@ -4,14 +4,14 @@ A state document (`core_architecture.md`, `product_map.md`, `functional_map.md`,
 
 ## When to split
 
-Splitting is optional. An unsplit document needs no change and works exactly as before. Splitting alone saves no reading: agents read every area listed in an index until METHOD-9c changes that rule. Split only when you want each area to be edited and budgeted on its own.
+Splitting is optional. An unsplit document needs no change and works exactly as before. Splitting now lowers what the executor, the fixer and the guard load: each reads the index plus only the areas that cover the files of its task. The planner, the researcher and the architect still read every area until the orchestrator passes them the `context_areas` input. Split when you want each area to be edited and budgeted on its own, or when those agents load too much.
 
 ## Format
 
 The state directory is `.masflow/`. A split document `<document stem>.md` (for example `product_map.md`, stem `product_map`) is an index, and its areas live in `.masflow/areas/<document stem>/<name>.md`.
 
 - **Index:** the first line is exactly `<!-- masflow:index v1 -->`. Each area is one line outside code fences, with no backticks: `- area: areas/<document stem>/<name>.md`, optionally followed by ` — description`. Other text is free; project-wide rules stay in the index. At least 1 and at most 64 areas.
-- **First text line:** the line after the marker should be `This document is split: read every area file listed below before using it.` Older versions and people read it; `check` does not require it.
+- **First text line:** the line after the marker should be `This document is split: read the areas your agent rules select, or every area listed below if they select none.` It defers to the agent rules and never asks the reader to choose by judgement. Keep the prefix `This document is split: `, because the way back uses it. An index made with the older line still works; update that line when you edit the index. People read it; `check` does not require it.
 - **Area file:** `.masflow/areas/<document stem>/<name>.md`, with a name that matches `[a-z0-9][a-z0-9_-]{0,63}`. It starts with a `---` block that holds exactly one line, `covers: [<project>:<glob>, ...]`, and a closing `---`.
 - **Covers:** the project prefix is always required (a `name` in `projects[]` of `masflow.config.json`); the glob is relative to that project's path. `*` and `?` stay inside one path segment; `**` is a whole segment and means zero or more directories. A glob may not end in `**`: it is refused with a reason that names `**/*`, so to cover everything below a folder write `<project>:<path>/**/*`. Dot names are ordinary names. These are refused: an absolute glob, a glob that starts with `-` or `:`, a `..` segment, a `.` or empty segment, `**` mixed into a segment (such as `a**`), control characters, brackets, braces, quotes, backticks, commas, backslashes, `!`, and a glob over 200 characters.
 - **Search:** symlinks are never followed. The directories `.git`, `node_modules`, `vendor`, `.venv` and `__pycache__` are entered only when the glob names them literally.
@@ -25,7 +25,7 @@ Example of an index, `.masflow/product_map.md`:
 
 ```markdown
 <!-- masflow:index v1 -->
-This document is split: read every area file listed below before using it.
+This document is split: read the areas your agent rules select, or every area listed below if they select none.
 
 # Product map
 
@@ -49,7 +49,7 @@ CAP-CORE-01 ... the entries of this area.
 
 Do them with no story in progress, in this order.
 
-1. Update MAS-Flow, confirm that `scripts/areafiles.py` exists in that checkout, and run `masflow.py sync` so the agents get the rule that reads every area.
+1. Update MAS-Flow, confirm that `scripts/areafiles.py` exists in that checkout, and run `masflow.py sync` so the agents get the rule that selects the areas.
 2. Archive the original without overwriting anything: `mkdir -p .masflow/areas_archive` and then `cp -n .masflow/<document stem>.md .masflow/areas_archive/<document stem>.original-<date>.md`. If that file already exists, choose another date or stop.
 3. Verify the archived copy byte for byte with `cmp .masflow/<document stem>.md .masflow/areas_archive/<document stem>.original-<date>.md`. Stop if it prints a difference.
 4. Split: create `.masflow/areas/<document stem>/` and the area files, then replace the document with the index. Every original line goes to an area or stays in the index.
@@ -64,6 +64,17 @@ Do them with no story in progress, in this order.
 - **Budgets:** `state_budgets.index` 8192 bytes for an index and `state_budgets.area` 12288 bytes for each area file. Over budget warns, or fails when `state_budgets.strict` is on. An explicit per-document budget does not apply to an index.
 - **Read caps:** not budgets, and errors even when `state_budgets.strict` is off, because a bigger file cannot be validated safely: an area file over 1 MiB (1048576 B) and an index over 4 MiB (4194304 B). They are not configurable.
 - **Gate:** `archive-story` and `hygiene-override` refuse while an area error exists, and the only way out is to fix the files.
+
+## Loading only the matching areas
+
+- **Command:** `masflow.py context --files <file> ...` says which state files to read for a set of changed files. It only reads and writes nothing.
+- **Paths:** a relative path is relative to the workspace root, and a file that does not exist yet is valid.
+- **Matching:** a file that matches no area makes that document load all its areas; an unsplit document loads whole.
+- **Nested projects and links:** a file in nested projects is matched under each of them, and a path that goes through a link is matched both as given and as its target.
+- **Refusals:** bad input, such as an empty name, a directory, a `..` segment or a path over 64 parts, is `rejected`; broken state, or a matching cost over the budget, is `needs_human`. Nothing partial is returned.
+- **Difference with check:** area lines without the marker and without area files are refused by `context` and are not reported by `check`.
+- **Search and warnings:** it does the same disk search as `check`, and returns the number of its warnings (`check_warnings`) and the areas it did not select that have one (`stale`).
+- **Project-wide rules:** put them in the index, because an area is loaded only for the files it covers.
 
 ## Way back
 

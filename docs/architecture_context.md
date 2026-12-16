@@ -13,7 +13,7 @@ Every MAS-Flow project must include a `core_architecture.md` file (and optionall
 
 ## Optional: an index with area files
 
-`core_architecture.md` may be an index whose first line is `<!-- masflow:index v1 -->`, with the content in area files under `areas/core_architecture/` in the state directory. Agents read every listed area before acting, so the rules stay the same. Splitting is optional and done by the Human: see [`area-files.md`](area-files.md).
+`core_architecture.md` may be an index whose first line is `<!-- masflow:index v1 -->`, with the content in area files under `areas/core_architecture/` in the state directory. Agents read the index plus the areas their agent rules select, or every listed area if the rules select none, so the binding rules stay the same. Splitting is optional and done by the Human: see [`area-files.md`](area-files.md).
 
 ## Dynamic Agent Updating
 
