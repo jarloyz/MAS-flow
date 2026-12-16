@@ -42,6 +42,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
+from typing import Mapping, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitops  # noqa: E402
@@ -735,6 +736,38 @@ def cmd_status(ws: Workspace) -> None:
         print(f"Budgets: {len(over)} exceeded — run `masflow.py check`")
 
 
+def escape_ascii(value: object, limit: int = 200) -> str:
+    """Untrusted text as at most `limit` printable ASCII characters (controls, bidi, C1 and tag characters escaped)."""
+    return ascii(str(value))[1:-1][:limit]
+
+
+def empty_area_report() -> dict:
+    return {"indexes": [], "areas": [], "problems": [], "warnings": [], "texts": {}}
+
+
+def area_report(ws: Workspace) -> dict:
+    """The report of `areafiles.inspect` for this workspace; raises when the module cannot be imported or fails."""
+    import areafiles
+    projects = {p["name"]: ws.project_path(p) for p in ws.config.get("projects", [])
+                if isinstance(p, dict) and isinstance(p.get("name"), str)}
+    return areafiles.inspect(ws.state_dir, projects)
+
+
+def area_gate(ws: Workspace, mode: str, story: str) -> None:
+    """Refuse (and record it, as masflow) while area files have a problem or cannot be checked; warnings never block."""
+    action = "archive" if mode == "archive_story" else "hygiene override"
+    try:
+        lines = list(area_report(ws)["problems"])
+        status, summary = "needs_human", f"{action} refused: {len(lines)} area problem(s) block story {escape_ascii(story)}"
+    except Exception as exc:  # noqa: BLE001 - fail closed on any failure of the module
+        lines = [f"area files: cannot be checked: {escape_ascii(exc)}"]
+        status, summary = "error", f"{action} refused: area files cannot be checked, story {escape_ascii(story)} stays open"
+    if not lines:
+        return
+    record(ws, "masflow", status, summary, mode=mode, touch=False)
+    emit(gitops.envelope(status, summary, {"areas": lines}, summary), ascii_only=True)
+
+
 def cmd_check(ws: Workspace) -> None:
     problems: list[str] = []
     agents = resolve_agents(ws)
@@ -794,11 +827,17 @@ def cmd_check(ws: Workspace) -> None:
     if meta.get("next_agent") and meta["next_agent"] not in agents and str(meta["next_agent"]).lower() not in ("human", "masflow"):
         problems.append(f"handoff.md next_agent '{meta['next_agent']}' is not a known agent")
     problems += state.budget_problems(ws.state_dir, ws.config)
+    areas = empty_area_report()
+    try:
+        areas = area_report(ws)
+        problems += areas["problems"]
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        problems.append(f"area files: cannot be checked: {escape_ascii(exc)}")
     budget_lines: list[str] = []
     budget_warnings: list[str] = []
     try:
         import statebudget
-        budget_report = statebudget.check(ws.state_dir, ws.config)
+        budget_report = statebudget.check(ws.state_dir, ws.config, indexes=areas["indexes"], areas=areas["areas"])
         budget_lines, budget_warnings = budget_report["lines"], budget_report["warnings"]
         problems += budget_report["problems"]
     except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
@@ -812,10 +851,14 @@ def cmd_check(ws: Workspace) -> None:
             problems.append(f"config.phases: cannot be validated, cardfields import failed: {exc}")
     problems += planlane.problems(ws.state_dir, ws.config, HANDOFF_KEYS, ws.root)
 
-    drift = map_drift(ws)
+    drift = map_drift(ws, areas["texts"])
     if drift:
         print(f"masflow check: {len(drift)} map entries point to missing paths (run `/masflow map` to refresh):")
         print("\n".join(f"  ~ {d}" for d in drift[:25]) + ("\n  ..." if len(drift) > 25 else ""))
+
+    if areas["warnings"]:
+        print("area file warnings:")
+        print("\n".join(f"  ~ {w}" for w in areas["warnings"]))
 
     if budget_lines:
         print("state-file budgets:")
@@ -835,7 +878,7 @@ def cmd_check(ws: Workspace) -> None:
 def cmd_lessons_rotate(ws: Workspace, args: argparse.Namespace) -> None:
     import lessonsrotate
     result = lessonsrotate.rotate(ws.state_dir, apply=args.apply)
-    emit(result)
+    emit(result, ascii_only=True)
 
 
 def cmd_related_tests(ws: Workspace, args: argparse.Namespace) -> None:
@@ -1259,6 +1302,7 @@ def cmd_archive(ws: Workspace) -> None:
     story = meta.get("story")
     if not story:
         die("the handoff has no story to archive (already idle)")
+    area_gate(ws, "archive_story", str(story))
     report, leftovers = hygiene_gate(ws, str(story), True)
     if report.green and not leftovers:
         try:
@@ -1278,6 +1322,7 @@ def cmd_hygiene_override(ws: Workspace, args: argparse.Namespace) -> None:
     story = current_story(ws)
     if not story:
         refuse("the handoff has no story to archive (already idle)")
+    area_gate(ws, "hygiene_override", story)
     reason = args.reason.strip()
     if not reason:
         refuse("hygiene override needs a non-blank --reason")
@@ -1375,21 +1420,28 @@ def board_counts(ws: Workspace) -> dict[str, int]:
     return counts
 
 
-def map_drift(ws: Workspace) -> list[str]:
-    """Paths referenced in the maps (`...` spans that look like files) that no longer exist."""
+def map_drift(ws: Workspace, texts: Mapping[str, Sequence[tuple[str, str]]] | None = None) -> list[str]:
+    """Paths referenced in the maps (`...` spans that look like files) that no longer exist.
+
+    A map in `texts` (name -> [(label, text)], the index and its areas) is scanned from there and its file is not opened."""
     drift = []
     pattern = re.compile(r"`((?:/|[\w.-]+/)[\w./-]+\.\w{1,5})(?::\d+)?`")
     for name in MAP_FILES:
-        path = ws.state(name)
-        if not path.exists():
-            continue
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            for ref in pattern.findall(line):
-                if "<" in ref or "..." in ref:
-                    continue
-                candidates = [Path(ref)] if ref.startswith("/") else [ws.root / ref] + [ws.project_path(p) / ref for p in ws.config.get("projects", [])]
-                if not any(c.exists() for c in candidates):
-                    drift.append(f"{name}:{number} {ref}")
+        if texts is not None and name in texts:
+            sources = [(escape_ascii(label), text) for label, text in texts[name]]
+        else:
+            path = ws.state(name)
+            if not path.exists():
+                continue
+            sources = [(name, path.read_text(encoding="utf-8"))]
+        for label, text in sources:
+            for number, line in enumerate(text.splitlines(), 1):
+                for ref in pattern.findall(line):
+                    if "<" in ref or "..." in ref:
+                        continue
+                    candidates = [Path(ref)] if ref.startswith("/") else [ws.root / ref] + [ws.project_path(p) / ref for p in ws.config.get("projects", [])]
+                    if not any(c.exists() for c in candidates):
+                        drift.append(f"{label}:{number} {ref}")
     return drift
 
 

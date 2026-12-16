@@ -231,8 +231,13 @@ def _same(path: Path, label: str, expected: Snapshot | None) -> None:
         raise state.UnsafeFileError(f"{label} {path} changed while lessons-rotate was running")
 
 
+def _ascii(value: object) -> str:
+    """Untrusted text as ASCII for the log: control, bidi, C1 and tag characters are escaped."""
+    return ascii(str(value))[1:-1]
+
+
 def _rejected(reason: str, data: dict) -> dict:
-    LOG.warning("lessons-rotate refused: %s", reason)
+    LOG.warning("lessons-rotate refused: %s", _ascii(reason))
     return _envelope("rejected", reason, {**data, "reason": reason}, f"lessons-rotate rejected: {reason}")
 
 
@@ -273,7 +278,7 @@ def _apply(state_dir: Path, lessons_path: Path, archive_path: Path, first: tuple
                     else:
                         raise OSError(f"identity of the new {archive_path} is unknown")
                 except OSError as restore:
-                    LOG.error("lessons-rotate could not restore %s: %s", archive_path, restore)
+                    LOG.error("lessons-rotate could not restore %s: %s", _ascii(archive_path), _ascii(restore))
                     return _rejected(f"lessons write failed ({exc}) and restoring {archive_path} failed ({restore}); "
                                      f"{lessons_path} is unchanged but {archive_path} holds extra entries", data)
             return _rejected(f"lessons write failed: {exc}; {lessons_path} is unchanged", data)

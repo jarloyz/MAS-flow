@@ -688,7 +688,7 @@ class CliTest(CliCase):
 
     def test_new_modules_are_imported_lazily(self):
         source = (Path(masflow.__file__)).read_text(encoding="utf-8")
-        for module in ("statebudget", "lessonsrotate"):
+        for module in ("statebudget", "lessonsrotate", "areafiles", "areaglobs"):
             self.assertNotRegex(source, rf"(?m)^(import|from) {module}\b")
 
     def test_check_reports_bad_phases(self):
