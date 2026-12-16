@@ -106,6 +106,67 @@ class AreaFilesTest(unittest.TestCase):
                     report, {"indexes": [], "areas": [], "problems": [], "warnings": [], "texts": {}}
                 )
 
+    def test_read_unsplit_accepts_plain_documents(self) -> None:
+        fenced = "# T\n```\n- area: areas/product_map/core.md\n```\n"
+        cases: dict[str, bytes] = {
+            "plain": PLAIN.encode(),
+            "fenced area line": fenced.encode(),
+            "inline marker": f"# T\n\nUse `{areafiles.MARKER}` first.\n".encode(),
+            "not UTF-8": b"# T\n\xff\xfe\n",
+            "unclosed fence without area line": b"# T\n```\nnever closed\n",
+        }
+        for label, content in cases.items():
+            with self.subTest(label):
+                put(self.state / "product_map.md", content)
+                self.assertEqual(areafiles.read_unsplit(self.state, "product_map.md"), areafiles.Unsplit("ok", len(content), ""))
+        self.assertEqual(areafiles.read_unsplit(self.state, "nothing.md"), areafiles.Unsplit("absent", 0, ""))
+
+    def test_read_unsplit_refuses_area_lines_without_the_marker(self) -> None:
+        cases = {
+            "no areas folder": "# T\n- area: areas/product_map/core.md\n",
+            "indented": "# T\n  - area: areas/product_map/core.md\n",
+            "upper case": "# T\n- AREA: areas/product_map/core.md\n",
+            "unclosed fence then area line": "# T\n```\n- area: areas/product_map/core.md\n",
+        }
+        reasons = set()
+        for label, content in cases.items():
+            with self.subTest(label):
+                self.new_split()
+                put(self.state / "product_map.md", content)
+                if label == "no areas folder":
+                    shutil.rmtree(self.state / "areas" / "product_map")
+                if label == "indented":
+                    shutil.rmtree(self.state / "areas" / "product_map")
+                    (self.state / "areas" / "product_map").mkdir()
+                result = areafiles.read_unsplit(self.state, "product_map.md")
+                self.assertEqual((result.state, result.bytes), ("refused", len(content)))
+                self.assertTrue(result.reason)
+                reasons.add(result.reason)
+                report = self.run_inspect()
+                if label in ("no areas folder", "indented"):
+                    self.assertEqual([p for p in report["problems"] if "product_map" in p], [])
+        self.assertEqual(len(reasons), 2)
+
+    def test_read_unsplit_refuses_what_it_cannot_prove(self) -> None:
+        target = self.dir / "target.md"
+        put(target, PLAIN)
+        link = self.state / "link.md"
+        os.symlink(target, link)
+        os.mkfifo(self.state / "fifo.md")
+        (self.state / "dir.md").mkdir()
+        put(self.state / "big.md", b"x" * (areafiles.INDEX_CAP + 10))
+        put(self.state / "exact.md", index_text("exact"))
+        put(self.state / "malformed.md", "<!-- masflow:index v2 -->\n# T\n")
+        reasons = set()
+        for name in ("link.md", "fifo.md", "dir.md", "big.md", "exact.md", "malformed.md"):
+            with self.subTest(name):
+                result = areafiles.read_unsplit(self.state, name)
+                self.assertEqual(result.state, "refused")
+                self.assertTrue(result.reason)
+                reasons.add(result.reason)
+        self.assertEqual(len(reasons), 6)
+        self.assertEqual(areafiles.read_unsplit(self.state, "big.md").bytes, areafiles.INDEX_CAP + 10)
+
     def test_lost_index_is_a_problem(self) -> None:
         cases = {
             "lost marker": (PLAIN, "its first line is not exactly"),

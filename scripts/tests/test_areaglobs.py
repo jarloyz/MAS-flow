@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -193,6 +194,57 @@ class AreaGlobsTest(unittest.TestCase):
                               text=True, timeout=20, check=True)
         self.assertEqual(done.stdout.split(), ["none", "none"])
         self.assertEqual(self.find("*?" * 12 + "*").outcome, "matched")
+
+    def test_matches_agrees_with_search_on_existing_files(self) -> None:
+        files = ["a/b/c.py", "c.py", ".hidden.py", "a/.x/c.py", "a/b/C.py", "src/mod.py", "src/deep/er/mod.py"]
+        files += [f"{name}/f.py" for name in sorted(areaglobs.SKIPPED_DIRS)]
+        files += [f"a/{name}/deep/f.py" for name in sorted(areaglobs.SKIPPED_DIRS)]
+        files += [name for name in sorted(areaglobs.SKIPPED_DIRS)]
+        globs = ["*.py", "*/c.py", "a/*/c.py", "a/**/c.py", "**/c.py", "a/b/**/c.py", "a/?/c.py", "a/??/c.py", "**/**/c.py",
+                 "a/**/**/c.py", "**/*", "a/**/*", "src/**/mod.py", "src/*/mod.py", "*", ".*", "**/.*", "a/b/C.py", "a/b/c.PY",
+                 "**/f.py", "*/f.py", "?/f.py", "a/**/f.py", "a/*/*/f.py", "a/*/deep/f.py", "src/mod.py", "src/*.py", "x/y"]
+        for name in sorted(areaglobs.SKIPPED_DIRS):
+            globs += [f"{name}/f.py", f"{name}/*.py", f"{name}/**/f.py", f"a/{name}/**/f.py", f"a/{name}/deep/f.py", f"**/{name}/f.py", name]
+        outcomes: set[bool] = set()
+        for text in globs:
+            glob = areaglobs.parse(f"app:{text}", PROJECTS)
+            for rel in files:
+                with self.subTest(glob=text, file=rel), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / rel
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("x", encoding="utf-8")
+                    expected = areaglobs.search(Path(tmp), glob).outcome == "matched"
+                    self.assertEqual(areaglobs.matches(glob, rel.split("/")), expected)
+                    outcomes.add(expected)
+        self.assertEqual(outcomes, {True, False})
+        self.assertFalse(areaglobs.matches(areaglobs.parse("app:a/b/c.py", PROJECTS), []))
+        self.assertFalse(areaglobs.matches(areaglobs.parse("app:a/b/c.py", PROJECTS), ["a"]))
+        self.assertTrue(areaglobs.matches(areaglobs.parse("lib:*.py", PROJECTS), ["x.py"]))
+
+    def test_matches_needs_no_file_on_disk(self) -> None:
+        glob = areaglobs.parse("app:src/**/*.py", PROJECTS)
+        with mock.patch("os.scandir", side_effect=AssertionError("scandir")), mock.patch("os.lstat", side_effect=AssertionError("lstat")):
+            self.assertTrue(areaglobs.matches(glob, ["src", "a", "b.py"]))
+            self.assertFalse(areaglobs.matches(glob, ["src", "a", "b.js"]))
+
+    def test_matches_is_bounded_for_hostile_globs(self) -> None:
+        script = (
+            "import sys\n"
+            f"sys.path.insert(0, {str(Path(areaglobs.__file__).resolve().parent)!r})\n"
+            "import areaglobs\n"
+            "def run(text, parts):\n"
+            "    print(areaglobs.matches(areaglobs.parse('app:' + text, ['app']), parts))\n"
+            "deep = ['d'] * 200\n"
+            "run('/'.join(['**'] * 60) + '/nomatch.py', deep + ['x.py'])\n"
+            "run('/'.join(['**'] * 60) + '/x.py', deep + ['x.py'])\n"
+            "run('*?' * 12 + '*Z', ['a' * 255])\n"
+            "run('*a' * 20 + '*Z', ['a' * 255])\n"
+            "run('/'.join(['*a*a*a*b'] * 20) + '/x', ['a' * 40] * 20 + ['x'])\n"
+        )
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=20, check=True)
+        out = done.stdout.split()
+        self.assertEqual(len(out), 5)
+        self.assertIn("True", out)
 
 
 if __name__ == "__main__":

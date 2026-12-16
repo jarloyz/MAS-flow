@@ -7,7 +7,7 @@ import stat
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, NamedTuple
 
 import areaglobs
 import statebudget
@@ -42,26 +42,29 @@ class _Doc:
     utf8: bool = True
     outside: list[tuple[int, str]] = field(default_factory=list)
     unclosed: bool = False
+    fence_at: int = 0
     first_ok: bool = False
     bad: list[tuple[int, str]] = field(default_factory=list)
     is_index: bool = False
 
 
-def _scan(text: str) -> tuple[list[tuple[int, str]], bool]:
-    """(line number, line without one trailing CR) of every line outside code fences, and whether a fence stays open."""
+def _scan(text: str) -> tuple[list[tuple[int, str]], int]:
+    """(line number, line without one trailing CR) of every line outside code fences, and the line where a fence stays open (0 if none)."""
     outside: list[tuple[int, str]] = []
     fence: tuple[str, int] | None = None
+    opened = 0
     for number, raw in enumerate(text.split("\n"), 1):
         line = raw[:-1] if raw.endswith("\r") else raw
         match = _FENCE.match(line)
         if fence is None:
             if match:
                 fence = (match.group(1)[0], len(match.group(1)))
+                opened = number
             else:
                 outside.append((number, line))
         elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= fence[1] and not line[match.end():].strip():
             fence = None
-    return outside, fence is not None
+    return outside, opened if fence is not None else 0
 
 
 def _load(path: Path) -> _Doc:
@@ -76,7 +79,8 @@ def _load(path: Path) -> _Doc:
         raw.decode("utf-8")
     except UnicodeDecodeError:
         doc.utf8 = False
-    doc.outside, doc.unclosed = _scan(doc.text)
+    doc.outside, doc.fence_at = _scan(doc.text)
+    doc.unclosed = doc.fence_at > 0
     doc.first_ok = bool(doc.outside) and doc.outside[0] == (1, MARKER)
     doc.bad = [(n, line) for n, line in doc.outside if _MARKERISH.match(line) and not (n == 1 and line == MARKER)]
     doc.is_index = doc.first_ok or bool(doc.bad)
@@ -410,3 +414,43 @@ class _Run:
 def inspect(state_dir: Path, projects: Mapping[str, Path]) -> dict:
     """Validate the indexes and area files under `state_dir`; read-only, collects every problem and warning."""
     return _Run(Path(state_dir), projects).execute()
+
+
+class Unsplit(NamedTuple):
+    state: str
+    bytes: int
+    reason: str
+
+
+def _unreadable_reason(path: Path, reason: str) -> str:
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return f"cannot be read: {reason}"
+    for test, label in ((stat.S_ISLNK, "is a symbolic link"), (stat.S_ISFIFO, "is a FIFO"), (stat.S_ISDIR, "is a directory")):
+        if test(mode):
+            return f"{label}, not read"
+    return f"cannot be read: {reason}"
+
+
+def read_unsplit(state_dir: Path, name: str) -> Unsplit:
+    """`absent`, `ok` (a regular document with no area line outside code fences) or `refused` with a printable reason."""
+    path = Path(state_dir) / name
+    doc = _load(path)
+    if doc.state == "absent":
+        return Unsplit("absent", 0, "")
+    if doc.state == "unreadable":
+        return Unsplit("refused", 0, _clip(_unreadable_reason(path, doc.reason)))
+    if doc.size > INDEX_CAP:
+        return Unsplit("refused", doc.size, f"over the read cap of {INDEX_CAP} bytes, so area lines cannot be ruled out")
+    if doc.first_ok:
+        return Unsplit("refused", doc.size, "it is an index: its first line is the exact marker")
+    if doc.bad:
+        return Unsplit("refused", doc.size, "it has a malformed or misplaced index marker")
+    if any(_AREA_LINE.match(line) for _, line in doc.outside):
+        return Unsplit("refused", doc.size, "it has area lines but no index marker on its first line")
+    if doc.unclosed:
+        after = doc.text.split("\n")[doc.fence_at:]
+        if any(_AREA_LINE.match(line) for line in after):
+            return Unsplit("refused", doc.size, "a code fence is never closed and area lines follow it")
+    return Unsplit("ok", doc.size, "")
