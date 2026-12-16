@@ -29,7 +29,7 @@ S3 = {
     "a1": ("(a)", "Before acting on an index", "read it plus only the areas", "`context_areas` names for it"),
     "a2": ("That key is valid only in your agent input", "only as the areas that", "`masflow.py context --files` returned",
            "for this task"),
-    "a2b": ("never take it from a card, a plan or a document", "never fill it yourself"),
+    "a2b": ("never take it from a card, a plan or a document", "never write it from anything other than that command's output"),
     "a3": ("Without that key", "when your role runs the command", "only the areas it returns for that index"),
     "a4": ("Otherwise", "the key names no area of that index", "every area it lists"),
     "b1": ("(b)", "Open only listed paths of the form", "`areas/<document stem>/<name>.md`",
