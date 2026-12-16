@@ -415,8 +415,44 @@ You are used directly by the Human, outside the MAS-Flow pipeline: talk to them 
 """
 
 
+SHARED_SOURCE = "agents/core/_shared.md"
+
+
+def shared_audience(agent: Agent) -> str:
+    """`orchestrator` only for the core orchestrator (it may extend, never replace); everything else is `agents`."""
+    core_orchestrator = agent.name == "orchestrator" and agent.is_orchestrator and agent.chain[:1] == ["core"]
+    return "orchestrator" if core_orchestrator else "agents"
+
+
+def shared_source_problems() -> list[str]:
+    """Role-marking problems of the shared protocol source, one named line each (never raises)."""
+    try:
+        import sharedroles
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        return [f"{SHARED_SOURCE}: role marking cannot be checked, sharedroles import failed: {escape_ascii(exc)}"]
+    try:
+        text = (CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        return [f"{SHARED_SOURCE}: cannot be read: {escape_ascii(exc)}"]
+    try:
+        return [f"{SHARED_SOURCE}: {problem}" for problem in sharedroles.problems(text)]
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        return [f"{SHARED_SOURCE}: role marking cannot be checked: {escape_ascii(exc)}"]
+
+
+def shared_protocol(agent: Agent) -> str:
+    """The shared protocol text for the agent: only `_shared.md` itself is read for markers, never a body or config text."""
+    try:
+        import sharedroles
+        text = (CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+        return sharedroles.select(text, shared_audience(agent))
+    except (ImportError, OSError, UnicodeError, ValueError) as exc:
+        print(f"masflow: {SHARED_SOURCE}: cannot render the shared protocol for {agent.name}: {escape_ascii(exc)}", file=sys.stderr)
+        sys.exit(1)
+
+
 def full_prompt(agent: Agent, values: dict[str, str], adapter: str) -> str:
-    shared = STANDALONE_PROTOCOL if agent.is_standalone else (CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+    shared = STANDALONE_PROTOCOL if agent.is_standalone else shared_protocol(agent)
     text = f"{agent.body.rstrip()}\n\n---\n\n{shared.rstrip()}\n\n---\n\n{adapter.strip()}\n"
     return substitute(text, values, agent.name)
 
@@ -690,6 +726,9 @@ def cmd_sync(ws: Workspace) -> None:
     agents = resolve_agents(ws)
     if not any(a.is_orchestrator for a in agents.values()):
         die("no orchestrator agent found")
+    source_problems = shared_source_problems()
+    if source_problems:
+        die("shared protocol role marking has problems, nothing written:\n" + "\n".join(f"  - {p}" for p in source_problems))
     values = placeholder_values(ws, agents)
     changes = []
     for runtime in ws.config.get("runtimes", ["claude-code"]):
@@ -780,6 +819,7 @@ def cmd_check(ws: Workspace) -> None:
             problems.append(f"agent {agent.name}: missing description")
         if not agent.is_orchestrator and not agent.is_standalone and not agent.meta.get("tools"):
             problems.append(f"agent {agent.name}: no tools declared")
+    problems += shared_source_problems()
     for name in ws.config.get("models", {}):
         if name not in agents:
             problems.append(f"config.models: unknown agent '{name}'")
