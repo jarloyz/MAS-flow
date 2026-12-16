@@ -74,13 +74,25 @@ class AreaDocsTest(unittest.TestCase):
         items = numbered_items(body)
         self.assertEqual(len(items), 7)
         order = [position(items, n) for n in ("Archive the current index", "Verify the copies", "Join the index",
-                                              "Confirm that the text", "Remove `", "masflow.py check",
+                                              "Confirm that the text", "Remove `", "Run `masflow.py check`.",
                                               "downgrade MAS-Flow")]
         self.assertEqual(order, [0, 1, 2, 3, 4, 5, 6])
-        self.assertIn("split-<date>", items[0])
+        self.assertIn("`S` stands for `.masflow/areas_archive/<document stem>.split-<date>`", body)
         self.assertIn("without overwriting anything", items[0])
+        for needle in ("mkdir -p S/areas", "stop if it does", "cp -n .masflow/<document stem>.md S/",
+                       "cp -n .masflow/areas/<document stem>/*.md S/areas/"):
+            self.assertIn(needle, items[0])
+        self.assertIn("cmp .masflow/<document stem>.md S/<document stem>.md", items[1])
+        self.assertIn('cmp "$f" "S/areas/$(basename "$f")"', items[1])
+        for needle in ("First run `masflow.py check` and stop if it reports an area error", 'head -n 3 "$f"',
+                       'echo "BAD HEADER $f"', "stop and fix that area first", "tail -n +4",
+                       "`echo` keeps a newline between areas", "'^This document is split: '",
+                       "remove the one-line pointers that the documenter added", "mv .masflow/<document stem>.joined.md"):
+            self.assertIn(needle, items[2])
+        self.assertIn("grep -vxFf .masflow/<document stem>.md", items[3])
+        self.assertIn("Remove `.masflow/areas/<document stem>/`", items[4])
         self.assertIn("Stop if one differs", items[1])
-        self.assertIn("without the marker line and the area lines", items[2])
+        self.assertIn("drops the marker line, the area lines and the first text line of the index", items[2])
         self.assertIn("an older version reads an index as the whole document and reports nothing", items[6])
         self.assertIn("with no story in progress", body)
 
@@ -111,6 +123,11 @@ class AreaDocsTest(unittest.TestCase):
         self.assertIn("`*` and `?` stay inside one path segment; `**` is a whole segment", body)
         self.assertIn("A glob may not end in `**`: it is refused with a reason that names `**/*`", body)
         self.assertIn("to cover everything below a folder write `<project>:<path>/**/*`", body)
+        for needle in ("an absolute glob", "starts with `-` or `:`", "a `..` segment", "a `.` or empty segment",
+                       "`**` mixed into a segment", "control characters", "quotes, backticks, commas", "`!`",
+                       "a glob over 200 characters",
+                       "starts (up to 3 spaces of indentation) with `<!--`, optional spaces, then `masflow:index`"):
+            self.assertEqual(body.count(needle), 1, needle)
         for name in SKIPPED_DIRS:
             self.assertIn(f"`{name}`", body)
         for name in ARCHIVE_NAMES:
