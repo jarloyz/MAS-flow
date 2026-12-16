@@ -256,6 +256,37 @@ class AreaGlobsTest(unittest.TestCase):
         self.assertEqual(len(out), 5)
         self.assertIn("True", out)
 
+    def test_closure_is_linear_in_a_run_of_double_stars(self) -> None:
+        class Counting(tuple):
+            reads = 0
+
+            def __getitem__(self, index):
+                Counting.reads += 1
+                return super().__getitem__(index)
+
+        rest = Counting(["**"] * 65 + ["x"])
+        everything = frozenset(range(66))
+        self.assertEqual(areaglobs._closure(rest, set(range(66))), everything)
+        self.assertLessEqual(Counting.reads, 200)
+        self.assertEqual(areaglobs._closure(rest, {0}), everything)
+        self.assertEqual(areaglobs._closure(("a", "**", "**", "b"), {1}), frozenset({1, 2, 3}))
+
+    def test_closure_equals_the_unshortened_loop(self) -> None:
+        def old(rest, positions):
+            found = set(positions)
+            for position in sorted(positions):
+                while position < len(rest) and rest[position] == "**":
+                    position += 1
+                    found.add(position)
+            return frozenset(p for p in found if p < len(rest))
+
+        import itertools
+        for length in range(0, 8):
+            for rest in itertools.product(("**", "a"), repeat=length):
+                for size in range(0, length + 2):
+                    for positions in itertools.combinations(range(length + 1), size):
+                        self.assertEqual(areaglobs._closure(rest, set(positions)), old(rest, set(positions)), (rest, positions))
+
 
 if __name__ == "__main__":
     unittest.main()

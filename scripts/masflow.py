@@ -1771,6 +1771,19 @@ def cmd_proposal(ws: Workspace, args: argparse.Namespace) -> None:
     emit(proposalwrite.run(ws.state_dir, sys.stdin.buffer), ascii_only=True)
 
 
+def cmd_context(ws: Workspace, args: argparse.Namespace) -> None:
+    """Read-only: the state files to read for the given changed files; writes nothing and records no event."""
+    try:
+        import contextfiles
+        projects = {p["name"]: ws.project_path(p) for p in ws.config.get("projects", [])
+                    if isinstance(p, dict) and isinstance(p.get("name"), str)}
+        result = contextfiles.run(ws.state_dir, ws.root, projects, list(args.files or []))
+    except Exception as exc:  # noqa: BLE001 - any failure of the module is reported for `context` only
+        message = f"context failed: {escape_ascii(exc)}"
+        result = gitops.envelope("error", message, {}, message)
+    emit(result, ascii_only=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MAS-Flow CLI", allow_abbrev=False)
     parser.add_argument("--workspace", help="workspace root (defaults to the nearest directory with masflow.config.json)")
@@ -1877,6 +1890,8 @@ def main() -> None:
     sub.add_parser("lessons-rotate", help="move Escapes and Log entries of lessons.md to lessons_archive.md (dry run unless --apply)",
                    allow_abbrev=False).add_argument("--apply", action="store_true", help="write the rotation (default: dry run)")
     sub.add_parser("proposal", help="store a classifier proposal piped on stdin as .masflow/classify-proposal.json")
+    sub.add_parser("context", help="read-only: which state files to read for the changed files", allow_abbrev=False).add_argument(
+        "--files", nargs="*", action="extend", default=[], metavar="FILE", help="changed files; repeat the option to add more")
     try:
         _load_boardcli().register(sub)
     except Exception:  # noqa: BLE001 - `board` stays unregistered; every other command still runs
@@ -1893,7 +1908,7 @@ def main() -> None:
                  "hygiene-accept": cmd_hygiene_accept, "hygiene-override": cmd_hygiene_override,
                  "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal,
                  "plan-check": cmd_plan_check, "plan-promote": cmd_plan_promote, "board": cmd_board,
-                 "intake": cmd_intake, "proposal": cmd_proposal,
+                 "intake": cmd_intake, "proposal": cmd_proposal, "context": cmd_context,
                  "lessons-rotate": cmd_lessons_rotate}
     try:
         if args.command in with_args:

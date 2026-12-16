@@ -127,6 +127,8 @@ def _closure(rest: tuple[str, ...], positions: Collection[int]) -> frozenset[int
     for position in sorted(positions):
         while position < len(rest) and rest[position] == "**":
             position += 1
+            if position in found:
+                break
             found.add(position)
     return frozenset(p for p in found if p < len(rest))
 
