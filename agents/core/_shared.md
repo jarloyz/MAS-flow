@@ -13,6 +13,8 @@
 | `functional_map.md` | What does X / where is X: one entry per canonical component. Prevents duplicate implementations. | documenter |
 | `lessons.md` | Recurring failures turned into rules. Its **Active Rules are binding** for the roles they name. Also records *Escapes*: defects no gate caught. | documenter |
 | `history.md` | Completed stories and ADRs. | documenter |
+| `areas/<document>/<area>.md` | One area of a split document: it declares in its header the code paths it `covers`. | documenter; areas of `core_architecture.md` only with Human approval |
+| `areas_archive/` | Full text removed from split documents, append-only: history only, never read as current rules or entries. | documenter; the Human when splitting |
 | `prepared/<ID>/` | A plan prepared ahead: `handoff.md`, `slices/`, `base.json`, `fingerprint.json`. Same writers as the live files; the JSON files by `masflow.py` only. | as the live files · `masflow.py` |
 | `.main/<repo>/` | Checkout of origin/main for planning reads. | `masflow.py` only; agents never edit it |
 | `events.jsonl`, `verify_log.md`, `baseline.json`, `hygiene_baseline.json`, `board_snapshot.json`, `archive/`, `lessons_archive.md` | Machine records: one event per result, verify runs, known failing tests, accepted hygiene findings, last good board text, closed stories, rotated lessons (filled by `masflow.py lessons-rotate`). | `masflow.py` only |
@@ -49,9 +51,16 @@ Every agent re-reads the state files on every run, so their size is paid hundred
 
 The whole plan, meaning §3 Technical Plan plus all slice specs of a story together, stays within 40 KB next to the per-part caps above.
 
-- `masflow.py check` reports the six state files against byte budgets in `state_budgets` (config): over budget is a warning, and `state_budgets.strict` true turns it into a failure.
+- `masflow.py check` reports the six state files against byte budgets in `state_budgets` (config): over budget is a warning, and `state_budgets.strict` true turns it into a failure. An index and each area file have their own budgets, `state_budgets.index` and `state_budgets.area`, with the same warning.
 
 Read only what your task needs: the front matter, the sections your role names and — for slice work — your slice spec. Never load the whole state directory.
+
+A state document is an index when its first line is exactly `<!-- masflow:index v1 -->`, and its areas are part of that one document, so reading them is not loading the whole state directory.
+(a) Before acting on an index, read every area file it lists.
+(b) Open only listed paths of the form `areas/<document stem>/<name>.md` in the state directory, where `<name>` has only lowercase letters, digits, `-` and `_`, and return `needs_human` without opening any other listed path.
+(c) A document that has area lines but does not start with the marker returns `needs_human`.
+(d) A document that starts with the marker but lists no area returns `needs_human`.
+(e) A listed area that cannot be read returns `needs_human`, never work on a partial document.
 
 ### Handoff front matter (machine-readable, never remove keys)
 

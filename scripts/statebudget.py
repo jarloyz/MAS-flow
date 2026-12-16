@@ -5,6 +5,7 @@ import os
 import stat
 import unicodedata
 from pathlib import Path
+from typing import Collection, Sequence
 
 STATE_FILES: tuple[str, ...] = (
     "core_architecture.md",
@@ -15,6 +16,7 @@ STATE_FILES: tuple[str, ...] = (
     "history.md",
 )
 DEFAULT_STATE_BUDGETS: dict[str, int] = dict(zip(STATE_FILES, (12288, 32768, 24576, 16384, 16384, 32768)))
+SPLIT_BUDGETS: dict[str, int] = {"index": 8192, "area": 12288}
 READ_CAP = 4 * 1024 * 1024
 HEADING_LIMIT = 80
 _SECTION_COUNT = 3
@@ -22,7 +24,7 @@ _BLOCK = "config.state_budgets"
 _ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"})
 
 
-def _printable(value: str) -> str:
+def printable(value: str) -> str:
     """Untrusted text with control, format and line-separator characters escaped; accents and dashes stay readable."""
     out: list[str] = []
     for char in value:
@@ -36,6 +38,9 @@ def _printable(value: str) -> str:
     return "".join(out)
 
 
+_printable = printable
+
+
 def config_problems(config: dict) -> list[str]:
     """Problems in `config["state_budgets"]`; an absent block has none."""
     if "state_budgets" not in config:
@@ -44,10 +49,11 @@ def config_problems(config: dict) -> list[str]:
     if not isinstance(block, dict):
         return [f"{_BLOCK} must be an object"]
     problems: list[str] = []
-    unknown = sorted(str(key) for key in block if key not in STATE_FILES and key != "strict")
+    known = (*STATE_FILES, *SPLIT_BUDGETS, "strict")
+    unknown = sorted(str(key) for key in block if key not in known)
     for key in unknown:
         problems.append(f"{_BLOCK}.{_printable(key)} is not a known key")
-    for name in STATE_FILES:
+    for name in (*STATE_FILES, *SPLIT_BUDGETS):
         if name in block:
             value = block[name]
             if type(value) is not int or value <= 0:
@@ -74,38 +80,53 @@ def largest_sections(text: str, limit: int = _SECTION_COUNT) -> list[tuple[str, 
     return [(heading, size) for heading, size in ranked[:limit]]
 
 
-def _read_regular(path: Path, want_text: bool) -> tuple[int, str]:
-    """(size from fstat, capped decoded text or "") of a regular file; OSError or ValueError when refused."""
-    before = os.lstat(path)
+def read_capped(path: str | Path, cap: int = READ_CAP, dir_fd: int | None = None) -> tuple[int, bytes]:
+    """(size from fstat, at most `cap` bytes) of a regular file, never following a link; OSError or ValueError when refused."""
+    before = os.lstat(path, dir_fd=dir_fd)
     if not stat.S_ISREG(before.st_mode):
         raise ValueError("not a regular file")
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     with os.fdopen(descriptor, "rb") as handle:
         opened = os.fstat(handle.fileno())
         if not stat.S_ISREG(opened.st_mode) or (opened.st_ino, opened.st_dev) != (before.st_ino, before.st_dev):
             raise ValueError("changed while it was opened")
-        raw = handle.read(READ_CAP) if want_text else b""
-    return opened.st_size, raw.decode("utf-8", errors="replace")
+        raw = handle.read(cap)
+    return opened.st_size, raw
 
 
-def measure(state_dir: Path, config: dict) -> list[dict]:
-    """One record per state file. Raises ValueError on an invalid config block."""
+def _read_regular(path: Path, want_text: bool) -> tuple[int, str]:
+    """(size from fstat, capped decoded text or "") of a regular file; OSError or ValueError when refused."""
+    size, raw = read_capped(path, READ_CAP if want_text else 0)
+    return size, raw.decode("utf-8", errors="replace")
+
+
+def _budget_for(block: dict, key: str, default: int) -> tuple[int, str]:
+    return (block[key], "config") if key in block else (default, "default")
+
+
+def measure(state_dir: Path, config: dict, *, indexes: Collection[str] = (), areas: Sequence[dict] = ()) -> list[dict]:
+    """One record per state file, then one per area. Raises ValueError on an invalid config block."""
     problems = config_problems(config)
     if problems:
         raise ValueError("; ".join(problems))
     block = config.get("state_budgets", {})
     records: list[dict] = []
     for name in STATE_FILES:
-        configured = name in block
-        budget = block[name] if configured else DEFAULT_STATE_BUDGETS[name]
+        is_index = name in indexes
+        if is_index:
+            budget, source = _budget_for(block, "index", SPLIT_BUDGETS["index"])
+        else:
+            budget, source = _budget_for(block, name, DEFAULT_STATE_BUDGETS[name])
         record: dict = {
             "file": name,
             "budget": budget,
-            "source": "config" if configured else "default",
+            "source": source,
             "state": "ok",
             "bytes": None,
             "reason": None,
         }
+        if is_index:
+            record["kind"] = "index"
         path = Path(state_dir) / name
         try:
             size, _ = _read_regular(path, False)
@@ -120,10 +141,24 @@ def measure(state_dir: Path, config: dict) -> list[dict]:
             record["state"] = "unreadable"
             record["reason"] = _printable(str(exc))
         records.append(record)
+    budget, source = _budget_for(block, "area", SPLIT_BUDGETS["area"])
+    for item in areas:
+        area: dict = {
+            "file": item["file"],
+            "kind": "area",
+            "budget": budget,
+            "source": source,
+            "state": "over" if item["bytes"] > budget else "ok",
+            "bytes": item["bytes"],
+            "reason": None,
+        }
+        if area["state"] == "over":
+            area["sections"] = largest_sections(item["text"])
+        records.append(area)
     return records
 
 
-def check(state_dir: Path, config: dict) -> dict:
+def check(state_dir: Path, config: dict, *, indexes: Collection[str] = (), areas: Sequence[dict] = ()) -> dict:
     """Report lines plus warnings, or problems when `strict` is on."""
     problems = config_problems(config)
     if problems:
@@ -131,20 +166,24 @@ def check(state_dir: Path, config: dict) -> dict:
     strict = bool(config.get("state_budgets", {}).get("strict", False))
     lines: list[str] = []
     notes: list[str] = []
-    for record in measure(state_dir, config):
-        name, budget = record["file"], record["budget"]
+    for record in measure(state_dir, config, indexes=indexes, areas=areas):
+        kind = record.get("kind")
+        budget = record["budget"]
+        name = _printable(record["file"]) if kind == "area" else record["file"]
+        label = f"{name} ({kind})" if kind else name
+        key = kind if kind else name
         tail = f"budget {budget} B ({record['source']})"
         if record["state"] == "absent":
-            lines.append(f"{name}: absent, {tail}")
+            lines.append(f"{label}: absent, {tail}")
             continue
         if record["state"] == "unreadable":
-            lines.append(f"{name}: unreadable: {record['reason']}, {tail}")
-            notes.append(f"state budget: {name} is unreadable (state_budgets.{name} = {budget})")
+            lines.append(f"{label}: unreadable: {record['reason']}, {tail}")
+            notes.append(f"state budget: {name} is unreadable (state_budgets.{key} = {budget})")
             continue
-        lines.append(f"{name}: {record['bytes']} B, {tail}")
+        lines.append(f"{label}: {record['bytes']} B, {tail}")
         if record["state"] == "over":
             parts = [f"{_printable(heading)[:HEADING_LIMIT]} ({size} B)" for heading, size in record["sections"]]
             if parts:
                 lines.append("  split or rotate: " + "; ".join(parts))
-            notes.append(f"state budget: {name} is {record['bytes']} B (state_budgets.{name} = {budget})")
+            notes.append(f"state budget: {name} is {record['bytes']} B (state_budgets.{key} = {budget})")
     return {"lines": lines, "warnings": [] if strict else notes, "problems": notes if strict else []}

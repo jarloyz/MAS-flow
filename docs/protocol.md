@@ -18,6 +18,8 @@ All state lives in the project's state directory (default `.masflow/`). It is pl
 | `lessons.md` | **Active Rules** (binding, scoped by role), **Escapes** (defects no gate caught), retired rules, rejection log. Rotated Escapes and Log lines live in `lessons_archive.md` | documenter |
 | `lessons_archive.md` | Escapes and Log lines rotated out of `lessons.md`, same line format | `masflow.py lessons-rotate` only; agents never edit it (denied in the config template) |
 | `history.md` | Completed stories and ADRs | documenter |
+| `areas/<document stem>/<name>.md` | One area of a split state document: its header declares the code paths it `covers`; the document itself becomes an index. Optional, see [`area-files.md`](area-files.md) | documenter (areas of `core_architecture.md` only with Human approval); the Human when splitting |
+| `areas_archive/` | Text removed from split documents and the copies made when splitting or joining. History only, append-only, ignored by `check` | documenter; the Human when splitting |
 | `events.jsonl` | One machine-readable event per result — the source of `masflow.py stats`. Writes to it and to the handoff are serialized (`.lock`), so results of parallel gates can be logged at the same time | `masflow.py` |
 | `baseline.json`, `verify_log.md`, `verify_logs/` | Known failing tests, one line per verify run, raw suite output | `masflow.py verify` |
 | `hygiene_baseline.json` | Accepted hygiene findings (ids per rule, enabled rules, project names). `hygiene` removes fixed ids; `hygiene-accept`, run by the Human, adds. Every write records its sha256 in `events.jsonl` | `masflow.py` |
@@ -67,7 +69,7 @@ Every agent re-reads the state files on every run, so their size is paid hundred
 | `log_line_chars` | 240 | Detail lives in the agent's result, not in the log. |
 | `active_rules` / `active_rules_kb` | 30 / 8 KB | Rules are read by every agent forever; graduate them to deterministic checks. |
 
-**State-file budgets.** `masflow.py check` also measures six state files in bytes, configurable in `masflow.config.json → state_budgets`. Defaults, in `STATE_FILES` order: `core_architecture.md` 12288, `product_map.md` 32768, `functional_map.md` 24576, `repository_map.md` 16384, `lessons.md` 16384, `history.md` 32768. Over budget is a warning; `state_budgets.strict` true makes it a failure. Bad values fail closed. The report names the largest `##` sections as split or rotation candidates. `masflow.py lessons-rotate` is a dry run by default; `--apply` writes the archive first, then shortens `lessons.md`. The orchestrator or the Human runs `masflow.py lessons-rotate --apply` in Phase 6, never another agent. No allow entry exists for lessons-rotate on purpose, so the call is never pre-approved by the allow list.
+**State-file budgets.** `masflow.py check` also measures six state files in bytes, configurable in `masflow.config.json → state_budgets`. Defaults, in `STATE_FILES` order: `core_architecture.md` 12288, `product_map.md` 32768, `functional_map.md` 24576, `repository_map.md` 16384, `lessons.md` 16384, `history.md` 32768. Over budget is a warning; `state_budgets.strict` true makes it a failure. Bad values fail closed. The report names the largest `##` sections as split or rotation candidates. `masflow.py lessons-rotate` is a dry run by default; `--apply` writes the archive first, then shortens `lessons.md`. The orchestrator or the Human runs `masflow.py lessons-rotate --apply` in Phase 6, never another agent. No allow entry exists for lessons-rotate on purpose, so the call is never pre-approved by the allow list. A split document has its own budgets: `state_budgets.index` 8192 for the index and `state_budgets.area` 12288 for each area file, with the same warning or failure under `state_budgets.strict`; an area over 1 MiB or an index over 4 MiB is always an error. See [`area-files.md`](area-files.md).
 
 ## 4. Statuses and the result envelope
 
@@ -112,7 +114,7 @@ story close, in parallel:
     guard    story_audit  (whole story diff: plan conformance, architecture across slices, AC proof)
     tester   scope story  (capability group + tests related to the changed files + acceptance commands)
   → [fix slice `fix-<n>` (not counted in the story size) → only the rejecting gates re-run, on the fix diff]
-  → git push-branch → git merge-story → documenter → archive-story (gated: hygiene)
+  → git push-branch → git merge-story → documenter → archive-story (gated: areas, hygiene)
 
 verify (daily, and before any production deploy): masflow.py verify → verify_log.md
     (the tester only analyses a red or unreadable run)
@@ -150,7 +152,7 @@ verify (daily, and before any production deploy): masflow.py verify → verify_l
    - **Red when:** a finding is not in the baseline; the baseline digest does not match its sha256 record or has none; the board or git cannot be read; a rule was switched off, or a project removed, since the last accept; the baseline was accepted before a rule existed (rule set changed); the board snapshot is missing, malformed or does not match its sha256 record (a run never re-creates it; a person accepts again). A Blocked card is never red for its age.
    - **Migrated board:** `board.md` is generated from `cards/`. A hand edit that makes it differ from the cards is reported under `board_text_loss` (drift); the repair is `masflow.py board render --view`. The Human-only migration and its cutover are in [`board-migration.md`](board-migration.md).
    - **Config:** `gates.hygiene` switches rules on or off by name (absent = all on).
-   - **Human only:** `hygiene-accept` (after reading a `hygiene` run) and `hygiene-override --reason "<why>"` (lets a red `archive-story` through; the reason is recorded in `events.jsonl` and the Execution Log). Both need a terminal and a typed count; no flag or variable skips it. `hygiene-accept` says when the snapshot is missing or altered, because text lost since the last snapshot cannot be checked.
+   - **Human only:** `hygiene-accept` (after reading a `hygiene` run) and `hygiene-override --reason "<why>"` (lets a red `archive-story` through; the reason is recorded in `events.jsonl` and the Execution Log). Both need a terminal and a typed count; no flag or variable skips it. `hygiene-accept` says when the snapshot is missing or altered, because text lost since the last snapshot cannot be checked. `archive-story` and `hygiene-override` refuse while an area error exists, and the only way out is to fix the files.
 
 Gates are sized by what they catch. `masflow.py stats` shows runs versus rejections per gate: tune `gates.guard_code_audit` and the risk criteria from that data, not from intuition.
 
