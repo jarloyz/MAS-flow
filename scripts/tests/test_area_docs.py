@@ -79,7 +79,7 @@ class AreaDocsTest(unittest.TestCase):
         self.assertEqual(order, [0, 1, 2, 3, 4, 5, 6])
         self.assertIn("`S` stands for `.masflow/areas_archive/<document stem>.split-<date>`", body)
         self.assertIn("without overwriting anything", items[0])
-        for needle in ("mkdir -p S/areas", "stop if it does", "cp -n .masflow/<document stem>.md S/",
+        for needle in ("mkdir -p .masflow/areas_archive", "mkdir S && mkdir S/areas", "which fails if `S` exists", "stop if it does", "cp -n .masflow/<document stem>.md S/",
                        "cp -n .masflow/areas/<document stem>/*.md S/areas/"):
             self.assertIn(needle, items[0])
         self.assertIn("cmp .masflow/<document stem>.md S/<document stem>.md", items[1])
@@ -87,7 +87,10 @@ class AreaDocsTest(unittest.TestCase):
         for needle in ("First run `masflow.py check` and stop if it reports an area error", 'head -n 3 "$f"',
                        'echo "BAD HEADER $f"', "stop and fix that area first", "tail -n +4",
                        "`echo` keeps a newline between areas", "'^This document is split: '",
-                       "remove the one-line pointers that the documenter added", "mv .masflow/<document stem>.joined.md"):
+                       "remove the one-line pointers that the documenter added", "mv .masflow/<document stem>.joined.md",
+                       "diff .masflow/<document stem>.md .masflow/<document stem>.joined.md | grep '^< '",
+                       "grep -v -e '^< - area: ' -e '^< <!-- masflow:index' -e '^< This document is split: '",
+                       "must print nothing, because from the index only the marker, the area lines and the first text line may be missing"):
             self.assertIn(needle, items[2])
         self.assertIn("grep -vxFf .masflow/<document stem>.md", items[3])
         self.assertIn("Remove `.masflow/areas/<document stem>/`", items[4])

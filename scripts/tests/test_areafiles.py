@@ -346,6 +346,7 @@ class AreaFilesTest(unittest.TestCase):
             report = self.run_inspect()
         stopped = [w for w in report["warnings"] if "search stopped" in w]
         self.assertEqual(len(stopped), 3)
+        self.assertFalse(any("a:linkdir/x.py" in w for w in stopped))
         self.assertEqual(len(report["problems"]), 1)
         self.assertIn("covers entry 'a:linkdir/x.py' goes through a symbolic link", report["problems"][0])
 

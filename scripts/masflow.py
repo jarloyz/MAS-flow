@@ -829,8 +829,9 @@ def cmd_check(ws: Workspace) -> None:
     problems += state.budget_problems(ws.state_dir, ws.config)
     areas = empty_area_report()
     try:
-        areas = area_report(ws)
-        problems += areas["problems"]
+        found = area_report(ws)
+        problems += found["problems"]
+        areas = found
     except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
         problems.append(f"area files: cannot be checked: {escape_ascii(exc)}")
     budget_lines: list[str] = []

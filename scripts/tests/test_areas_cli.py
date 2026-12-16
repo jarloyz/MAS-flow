@@ -347,6 +347,16 @@ class AreasCliTest(HygieneCliMixin, CliCase):
                 self.assertEqual(len(BUDGET_LINE.findall(output)), 6, output)
         self.assertIn("boom \\u202e \\x85", self.run_cli_with(breakages["raises"]))
 
+    def test_incomplete_report_leaves_the_check_as_if_unsplit(self) -> None:
+        self.split()
+        partial = {"indexes": ["product_map.md"], "areas": [], "texts": {"product_map.md": []}}
+        with mock.patch.object(areafiles, "inspect", return_value=partial):
+            code, output = self.run_cli("check")
+        self.assertEqual(code, 1, output)
+        self.assertEqual(output.count("area files: cannot be checked:"), 1, output)
+        self.assertEqual(len(BUDGET_LINE.findall(output)), 6, output)
+        self.assertNotIn("(index)", output)
+
     def run_cli_with(self, patched) -> str:
         with patched:
             return self.run_cli("check")[1]
@@ -432,6 +442,7 @@ class AreasCliTest(HygieneCliMixin, CliCase):
         code, out, err = self.run_split("lessons-rotate", "--apply")
         self.assertEqual(code, masflow.EXIT_CODES["rejected"], out)
         self.assertIn("lessons-rotate refused:", err)
+        self.assertTrue(err.isascii(), err)
 
     def test_lessons_rotate_output_is_ascii(self) -> None:
         lessons = self.state_dir / "lessons.md"
