@@ -32,7 +32,9 @@ specialization. A project agent with the same name as a core/pack agent replaces
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -807,6 +809,24 @@ def area_gate(ws: Workspace, mode: str, story: str) -> None:
     emit(gitops.envelope(status, summary, {"areas": lines}, summary), ascii_only=True)
 
 
+ORCHESTRATOR_ADAPTERS = {"claude-code": CLAUDE_ORCHESTRATOR_ADAPTER, "opencode": OPENCODE_ORCHESTRATOR_ADAPTER}
+
+
+def orchestrator_sizes(ws: Workspace, agents: dict[str, Agent], values: dict[str, str]) -> dict[str, int]:
+    """UTF-8 bytes of the rendered orchestrator prompt per configured known runtime; empty when there is nothing to measure.
+
+    Rendering a prompt may call `die` (SystemExit): the caller decides what that means.
+    """
+    orchestrator = agents.get("orchestrator")
+    if orchestrator is None:
+        return {}
+    return {
+        runtime: len(full_prompt(orchestrator, values, ORCHESTRATOR_ADAPTERS[runtime]).encode("utf-8"))
+        for runtime in ws.config.get("runtimes", ["claude-code"])
+        if runtime in ORCHESTRATOR_ADAPTERS
+    }
+
+
 def cmd_check(ws: Workspace) -> None:
     problems: list[str] = []
     agents = resolve_agents(ws)
@@ -883,6 +903,22 @@ def cmd_check(ws: Workspace) -> None:
         problems += budget_report["problems"]
     except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
         problems.append(f"config.state_budgets: cannot be validated, statebudget import failed: {exc}")
+    prompt_lines: list[str] = []
+    prompt_warnings: list[str] = []
+    try:
+        import promptbudget
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                sizes = orchestrator_sizes(ws, agents, values)
+        except (Exception, SystemExit):  # noqa: BLE001 - `die` raises SystemExit, which `except Exception` misses
+            sizes = {}
+        if not sizes:
+            problems.append("orchestrator prompt: cannot be measured")
+        prompt_report = promptbudget.check(ws.config, sizes)
+        prompt_lines, prompt_warnings = prompt_report["lines"], prompt_report["warnings"]
+        problems += prompt_report["problems"]
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        problems.append(f"config.prompt_budgets: cannot be validated, promptbudget import failed: {escape_ascii(exc)}")
     problems += planlane.config_problems(ws.config)
     if "phases" in ws.config:
         try:
@@ -905,6 +941,10 @@ def cmd_check(ws: Workspace) -> None:
         print("state-file budgets:")
         print("\n".join(f"  {line}" for line in budget_lines))
 
+    if prompt_lines:
+        print("prompt budgets:")
+        print("\n".join(f"  {line}" for line in prompt_lines))
+
     if problems:
         print("masflow check: problems found")
         print("\n".join(f"  - {p}" for p in problems))
@@ -912,6 +952,10 @@ def cmd_check(ws: Workspace) -> None:
     if budget_warnings:
         print(f"masflow check: warnings — {len(budget_warnings)} state files over budget")
         print("\n".join(f"  ~ {w}" for w in budget_warnings))
+    if prompt_warnings:
+        print(f"masflow check: warnings — {len(prompt_warnings)} orchestrator prompts over budget")
+        print("\n".join(f"  ~ {w}" for w in prompt_warnings))
+    if budget_warnings or prompt_warnings:
         sys.exit(EXIT_CODES["warnings"])
     print(f"masflow check: OK ({len(agents)} agents, {len(ws.config.get('projects', []))} projects)")
 
