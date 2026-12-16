@@ -11,6 +11,10 @@ Every MAS-Flow project must include a `core_architecture.md` file (and optionall
 3. **Design Patterns:** (e.g., Domain-Driven Design, Event Sourcing, MVC).
 4. **Project-Specific Rules:** (e.g., "Use Python for video processing and PHP for the API").
 
+## Optional: an index with area files
+
+`core_architecture.md` may be an index whose first line is `<!-- masflow:index v1 -->`, with the content in area files under `areas/core_architecture/` in the state directory. Agents read every listed area before acting, so the rules stay the same. Splitting is optional and done by the Human: see [`area-files.md`](area-files.md).
+
 ## Dynamic Agent Updating
 
 The Core Architecture is a living document. **Whenever the developer adds or modifies something in the `core_architecture.md`, the agents must be updated.** 
