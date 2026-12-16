@@ -118,9 +118,17 @@ class PromptBudgetCase(CliCase):
         )
         code, output = self.run_cli("check")
         self.assertEqual(code, 1, output)
-        self.assertIn("orchestrator prompt: cannot be measured", output)
-        self.assertIn("unknown placeholder {{NO_SUCH_KEY}}", output)
+        self.assertIn("orchestrator prompt: cannot be measured: masflow: orchestrator: unknown placeholder {{NO_SUCH_KEY}}", output)
         self.assertNotIn("0 B", output)
+
+    def test_unexpected_render_error_shows_its_reason(self) -> None:
+        with mock.patch.object(masflow, "full_prompt", side_effect=KeyError("boom\nline")):
+            code, output = self.run_cli("check")
+        self.assertEqual(code, 1, output)
+        problem = next(line for line in output.splitlines() if "orchestrator prompt: cannot be measured" in line)
+        self.assertIn("KeyError", problem)
+        self.assertIn("boom", problem)
+        self.assertEqual(output.count("orchestrator prompt: cannot be measured"), 1)
 
     def test_no_orchestrator_or_runtime_is_a_problem(self) -> None:
         for label, changes in (("no orchestrator", {"disabled_agents": ["orchestrator"]}), ("no known runtime", {"runtimes": ["nonesuch"]})):

@@ -907,18 +907,26 @@ def cmd_check(ws: Workspace) -> None:
     prompt_warnings: list[str] = []
     try:
         import promptbudget
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        problems.append(f"config.prompt_budgets: cannot be validated, promptbudget import failed: {escape_ascii(exc)}")
+    else:
+        sizes: dict[str, int] = {}
+        reason = ""
+        captured = io.StringIO()
         try:
-            with contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.redirect_stderr(captured):
                 sizes = orchestrator_sizes(ws, agents, values)
-        except (Exception, SystemExit):  # noqa: BLE001 - `die` raises SystemExit, which `except Exception` misses
-            sizes = {}
+        except SystemExit:  # `die` raises SystemExit, which `except Exception` misses
+            reason = escape_ascii(captured.getvalue().strip(), 120)
+        except Exception as exc:  # noqa: BLE001 - one problem line with the reason, not a traceback
+            reason = escape_ascii(f"{type(exc).__name__}: {exc}", 120)
+        if reason and any(problem.startswith(f"{SHARED_SOURCE}:") for problem in problems):
+            reason = "the shared protocol problem above"
         if not sizes:
-            problems.append("orchestrator prompt: cannot be measured")
+            problems.append("orchestrator prompt: cannot be measured" + (f": {reason}" if reason else ""))
         prompt_report = promptbudget.check(ws.config, sizes)
         prompt_lines, prompt_warnings = prompt_report["lines"], prompt_report["warnings"]
         problems += prompt_report["problems"]
-    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
-        problems.append(f"config.prompt_budgets: cannot be validated, promptbudget import failed: {escape_ascii(exc)}")
     problems += planlane.config_problems(ws.config)
     if "phases" in ws.config:
         try:
