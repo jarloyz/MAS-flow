@@ -217,6 +217,16 @@ class AreaGlobsTest(unittest.TestCase):
                     self.assertEqual(areaglobs.matches(glob, rel.split("/")), expected)
                     outcomes.add(expected)
         self.assertEqual(outcomes, {True, False})
+        fixed = [
+            ("**/f.py", [".git", "f.py"], False), ("*/f.py", ["node_modules", "f.py"], False),
+            ("a/**/f.py", ["a", "vendor", "deep", "f.py"], False), ("?????/f.py", ["vendor", "f.py"], False),
+            (".git/f.py", [".git", "f.py"], True), (".git/*.py", [".git", "f.py"], True),
+            (".git/**/f.py", [".git", "x", "f.py"], True), ("**/f.py", ["a", "b", "f.py"], True),
+            ("a/node_modules/**/f.py", ["a", "node_modules", "x", "f.py"], True),
+        ]
+        for text, parts, expected in fixed:
+            with self.subTest(glob=text, parts=parts):
+                self.assertEqual(areaglobs.matches(areaglobs.parse(f"app:{text}", PROJECTS), parts), expected)
         self.assertFalse(areaglobs.matches(areaglobs.parse("app:a/b/c.py", PROJECTS), []))
         self.assertFalse(areaglobs.matches(areaglobs.parse("app:a/b/c.py", PROJECTS), ["a"]))
         self.assertTrue(areaglobs.matches(areaglobs.parse("lib:*.py", PROJECTS), ["x.py"]))
