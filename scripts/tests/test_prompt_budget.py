@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,6 +14,7 @@ import masflow  # noqa: E402
 import promptbudget  # noqa: E402
 from tests.test_pipeline import CliCase  # noqa: E402
 from tests.test_prompts import workspace  # noqa: E402
+from tests.test_shared_roles import SHARED_WITH_BLOCKS, core_copy  # noqa: E402
 
 ADAPTERS = {"claude-code": masflow.CLAUDE_ORCHESTRATOR_ADAPTER, "opencode": masflow.OPENCODE_ORCHESTRATOR_ADAPTER}
 
@@ -129,6 +131,24 @@ class PromptBudgetCase(CliCase):
         self.assertIn("KeyError", problem)
         self.assertIn("boom", problem)
         self.assertEqual(output.count("orchestrator prompt: cannot be measured"), 1)
+
+    def test_shared_protocol_failure_points_to_its_problem_line(self) -> None:
+        bad = SHARED_WITH_BLOCKS.replace("<!-- @end -->\n", "")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(masflow, "CORE_DIR", core_copy(Path(tmp), bad)):
+            code, output = self.run_cli("check")
+        self.assertEqual(code, 1, output)
+        self.assertIn("orchestrator prompt: cannot be measured: the shared protocol problem above", output)
+        self.assertEqual(sum("_shared.md" in line for line in output.splitlines()), 1, output)
+
+    def test_unrelated_failure_keeps_its_reason_with_a_shared_problem(self) -> None:
+        bad = SHARED_WITH_BLOCKS.replace("<!-- @end -->\n", "")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(masflow, "CORE_DIR", core_copy(Path(tmp), bad)), \
+                mock.patch.object(masflow, "full_prompt", side_effect=KeyError("boom")):
+            code, output = self.run_cli("check")
+        self.assertEqual(code, 1, output)
+        problem = next(line for line in output.splitlines() if "orchestrator prompt: cannot be measured" in line)
+        self.assertIn("KeyError", problem)
+        self.assertNotIn("the shared protocol problem above", output)
 
     def test_no_orchestrator_or_runtime_is_a_problem(self) -> None:
         for label, changes in (("no orchestrator", {"disabled_agents": ["orchestrator"]}), ("no known runtime", {"runtimes": ["nonesuch"]})):

@@ -920,7 +920,8 @@ def cmd_check(ws: Workspace) -> None:
             reason = escape_ascii(captured.getvalue().strip(), 120)
         except Exception as exc:  # noqa: BLE001 - one problem line with the reason, not a traceback
             reason = escape_ascii(f"{type(exc).__name__}: {exc}", 120)
-        if reason and any(problem.startswith(f"{SHARED_SOURCE}:") for problem in problems):
+        shared_failed = f"{SHARED_SOURCE}: cannot render the shared protocol" in captured.getvalue()
+        if reason and shared_failed and any(problem.startswith(f"{SHARED_SOURCE}:") for problem in problems):
             reason = "the shared protocol problem above"
         if not sizes:
             problems.append("orchestrator prompt: cannot be measured" + (f": {reason}" if reason else ""))

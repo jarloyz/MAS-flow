@@ -223,7 +223,9 @@ class NamesAndSafetyTest(PeaksBase):
         outside.mkdir()
         secret = outside / "secret.jsonl"
         secret.write_text(json.dumps(assistant("2026-01-01T10:31:00Z", "secret", usage(777000))) + "\n", encoding="utf-8")
-        (self.transcripts / "link.jsonl").symlink_to(secret)
+        linked = outside / "linked.jsonl"
+        linked.write_bytes(secret.read_bytes())
+        (self.transcripts / "link.jsonl").symlink_to(linked)
         os.link(secret, self.transcripts / "hard.jsonl")
         os.mkfifo(self.transcripts / "pipe.jsonl")
         (self.transcripts / "dir.jsonl").mkdir()
