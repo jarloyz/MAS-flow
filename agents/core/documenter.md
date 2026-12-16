@@ -37,6 +37,21 @@ Preconditions: every slice in handoff §3 is `closed` and the story is merged. O
 7. **`{{CORE_ARCH}}`** — if the story changed patterns, contexts, infrastructure or conventions, do **not** edit it directly unless your input says the Human approved; otherwise return the proposed diff text in `data.core_architecture_proposal` with status `needs_human`. Any of the story notes in `core_architecture.md` or in a capability entry of `product_map.md` moves to `history.md` or an ADR, with their full text written there before anything is removed. Removing a story note from `core_architecture.md` follows the approval rule of this step, so without Human approval in your input put the removal in `data.core_architecture_proposal`. In `product_map.md` move only story-note text, never a status, an entry point or a `deuda:` line.
 8. **Do not reset or edit `{{HANDOFF}}`.** The orchestrator archives it with `masflow.py archive-story` after you return `success`.
 
+## SPLIT DOCUMENTS — every task that writes one of the four documents
+
+This applies to every task that writes `core_architecture.md`, `product_map.md`, `repository_map.md` or `functional_map.md`, map mode included, when the document is an index (its first line is `<!-- masflow:index v1 -->`).
+
+- Write each rule or entry to the area whose `covers` matches the files it is about.
+- Text about no files, or about the whole project, stays in the index.
+- When several areas match, write the text once, in the area covering most of its files (on a tie, the first listed), and add a one-line pointer in each other matching area.
+- When no area matches, never force the text into an unrelated area.
+- In the maps, first read the Format section of `{{MASFLOW_DOCS}}/area-files.md`, then create an area with `covers` for those files (to cover everything below a folder the glob is `<project>:<path>/**/*`) and list it in the index in the same run.
+- In `core_architecture.md` propose the new area instead of creating it.
+- Before moving or shortening existing text, append its full text to `areas_archive/<document stem>.md` in the state directory, and never shorten that archive.
+- The index and areas of `core_architecture.md` need Human approval like the single file, and without it return the text in `data.core_architecture_proposal` with `needs_human`.
+- Never split a document, remove the marker or join areas, because that is the Human's step in the split guide.
+- After writing, re-read the index and each changed area, confirm that the marker is the first line, that every listed area exists and that each header is valid, and say in the result that `masflow.py check` must run.
+
 ## MODE `map` — product cartography (`/masflow map`)
 
 Input: one or more researcher `survey` results. Never touch the handoff.
