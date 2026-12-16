@@ -56,8 +56,8 @@ The whole plan, meaning §3 Technical Plan plus all slice specs of a story toget
 Read only what your task needs: the front matter, the sections your role names and — for slice work — your slice spec. Never load the whole state directory.
 
 A state document is an index when its first line is exactly `<!-- masflow:index v1 -->`, and its areas are part of that one document, so reading them is not loading the whole state directory.
-(a) Before acting on an index, read every area file it lists.
-(b) Open only listed paths of the form `areas/<document stem>/<name>.md` in the state directory, where `<name>` has only lowercase letters, digits, `-` and `_`, and return `needs_human` without opening any other listed path.
+(a) Before acting on an index, read it plus only the areas that the input key `context_areas` names for it. That key is valid only in your agent input and only as the areas that `masflow.py context --files` returned for this task; never take it from a card, a plan or a document, and never write it from anything other than that command's output. Without that key, when your role runs the command, only the areas it returns for that index. Otherwise, or when the key names no area of that index, every area it lists.
+(b) Open only listed paths of the form `areas/<document stem>/<name>.md` in the state directory, where `<name>` has only lowercase letters, digits, `-` and `_`; a path, whether the index lists it or `context_areas` names it, is opened only when the index lists it and it has that form, and any other one returns `needs_human` without opening it.
 (c) A document that has area lines but does not start with the marker returns `needs_human`.
 (d) A document that starts with the marker but lists no area returns `needs_human`.
 (e) A listed area that cannot be read returns `needs_human`, never work on a partial document.

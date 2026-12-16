@@ -6,7 +6,7 @@ import stat
 import unicodedata
 from collections import deque
 from pathlib import Path
-from typing import Collection, NamedTuple
+from typing import Collection, NamedTuple, Sequence
 
 MAX_ENTRIES = 50_000
 MAX_GLOB_LENGTH = 200
@@ -127,13 +127,48 @@ def _closure(rest: tuple[str, ...], positions: Collection[int]) -> frozenset[int
     for position in sorted(positions):
         while position < len(rest) and rest[position] == "**":
             position += 1
+            if position in found:
+                break
             found.add(position)
     return frozenset(p for p in found if p < len(rest))
 
 
+def _file_matches(rest: tuple[str, ...], positions: Collection[int], name: str) -> bool:
+    """Does a file called `name` match the last segment from any of the positions."""
+    last = len(rest) - 1
+    return any(p == last and _wild_match(rest[p], name) for p in positions)
+
+
+def _enter(rest: tuple[str, ...], positions: Collection[int], name: str) -> frozenset[int]:
+    """Positions after entering the directory `name`; a skipped directory is entered only by its literal segment."""
+    last = len(rest) - 1
+    skipped = name in SKIPPED_DIRS
+    following: set[int] = set()
+    for position in positions:
+        segment = rest[position]
+        if segment == "**":
+            if not skipped:
+                following.add(position)
+        elif position < last and _wild_match(segment, name) and (not skipped or (_is_literal(segment) and segment == name)):
+            following.add(position + 1)
+    return _closure(rest, following) if following else frozenset()
+
+
+def matches(glob: Glob, parts: Sequence[str]) -> bool:
+    """Does the project-relative path `parts` (directories then file name) match `glob`; no disk access."""
+    if not parts:
+        return False
+    rest = glob.segments
+    positions = _closure(rest, {0})
+    for name in parts[:-1]:
+        positions = _enter(rest, positions, name)
+        if not positions:
+            return False
+    return _file_matches(rest, positions, parts[-1])
+
+
 def _walk(start: Path, rest: tuple[str, ...], max_entries: int) -> Found:
     used = 0
-    last = len(rest) - 1
     queue: deque[tuple[Path, frozenset[int]]] = deque([(start, _closure(rest, {0}))])
     while queue:
         directory, positions = queue.popleft()
@@ -154,18 +189,10 @@ def _walk(start: Path, rest: tuple[str, ...], max_entries: int) -> Found:
             continue
         for name, is_dir, is_file in sorted(listing):
             if is_file:
-                if any(p == last and _wild_match(rest[p], name) for p in positions):
+                if _file_matches(rest, positions, name):
                     return Found("matched", used)
             elif is_dir:
-                skipped = name in SKIPPED_DIRS
-                following: set[int] = set()
-                for position in positions:
-                    segment = rest[position]
-                    if segment == "**":
-                        if not skipped:
-                            following.add(position)
-                    elif position < last and _wild_match(segment, name) and (not skipped or (_is_literal(segment) and segment == name)):
-                        following.add(position + 1)
+                following = _enter(rest, positions, name)
                 if following:
-                    queue.append((directory / name, _closure(rest, following)))
+                    queue.append((directory / name, following))
     return Found("none", used)

@@ -335,7 +335,7 @@ class ProtocolConsistencyTest(unittest.TestCase):
 
     def test_pipeline_commands_in_prompts_exist_in_the_cli(self):
         known = {"status", "check", "stats", "log", "git", "checks", "verify", "archive-story", "related-tests", "sync", "init",
-             "hygiene", "hygiene-accept", "hygiene-override", "panel", "plan-base", "plan-seal", "board"}
+             "hygiene", "hygiene-accept", "hygiene-override", "panel", "plan-base", "plan-seal", "board", "context"}
         git_operations = {"create-branch", "commit-slice", "rollback-slice", "push-branch", "merge-story"}
         for path in CORE:
             text = path.read_text(encoding="utf-8")
@@ -400,6 +400,96 @@ class ProtocolConsistencyTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in project["tests"].items() if k != "full_per_slice"}, {
             "preflight": [], "full": "cd {project} && npm test", "file": "cd {project} && npm test -- {file}",
             "filter": "cd {project} && npm test -- -t \"{filter}\""})
+
+    CONTEXT_PARTS = {
+        "when": ("is an index and your input has no `context_areas`", "if none of those documents is an index, skip it"),
+        "command": ("context --files", "each in single quotes"),
+        "unsafe": ("a single quote, a backslash, a newline or another control character", "never put on a command line",
+                   "`needs_human`"),
+        "rerun": ("again with the full list",),
+        "then": ("Then read the index plus the areas the result returns", "other than the document path in your prompt"),
+        "refusal": ("Anything other than a `success` envelope", "a denied command", "never a partial read"),
+    }
+    CONTEXT_LISTS = {
+        "executor": ("every file the slice creates or modifies", "tests and extra files included"),
+        "fixer": ("the affected files and of every file you will edit", "tests included"),
+        "guard": ("`writes` of every spec joined to the project path in the projects table", "never to `code_roots`",
+                  "the input `files`", "the tests you read", "any `extra_files`", "--no-renames --name-only",
+                  "deleted files included", "still the whole story's list"),
+    }
+
+    @staticmethod
+    def _dot_sentences(text: str) -> list[str]:
+        return [part for line in text.splitlines() for part in re.split(r"(?<=\.)\s+", line) if part]
+
+    def _matching(self, text: str, needles: tuple[str, ...]) -> list[str]:
+        return [s for s in self._dot_sentences(text) if all(n in s for n in needles)]
+
+    def test_shell_roles_run_context_for_a_split_document(self):
+        prompts, _ = self._rendered(("executor", "fixer", "guard"))
+        for name, text in prompts.items():
+            for part, needles in self.CONTEXT_PARTS.items():
+                self.assertEqual(len(self._matching(text, needles)), 1, f"{name}: {part}")
+        for name in ("executor", "fixer"):
+            self.assertIn("before the first edit", prompts[name])
+            self.assertIn("before editing a file not in it", prompts[name])
+        self.assertIn("Run it before auditing", prompts["guard"])
+        self.assertIn("before auditing a project file not in it; state files and slice specs are never in the list", prompts["guard"])
+
+    def test_context_block_names_the_files_of_each_role(self):
+        prompts, _ = self._rendered(("executor", "fixer", "guard"))
+        for name, needles in self.CONTEXT_LISTS.items():
+            self.assertEqual(len(self._matching(prompts[name], needles[:2])), 1, name)
+            for needle in needles:
+                self.assertIn(needle, prompts[name], f"{name}: {needle}")
+        for needle in ("plan_review", "code_audit", "story_audit", "core.quotePath=false"):
+            self.assertIn(needle, prompts["guard"])
+
+    def test_pack_executors_inherit_the_context_clause(self):
+        packs = sorted(p.name for p in masflow.PACKS_DIR.iterdir() if p.is_dir())
+        ws = workspace(packs, ["claude-code"])
+        agents = masflow.resolve_agents(ws)
+        values = masflow.placeholder_values(ws, agents)
+        adapter = masflow.CLAUDE_AGENT_ADAPTER.format(shell="")
+        names = [name for name in agents if name.startswith("executor")]
+        self.assertIn("executor", names)
+        for name in names:
+            text = masflow.full_prompt(agents[name], values, adapter)
+            for part, needles in self.CONTEXT_PARTS.items():
+                self.assertEqual(len(self._matching(text, needles)), 1, f"{name}: {part}")
+
+    def test_context_clause_pins_fail_without_the_clause(self):
+        prompts, _ = self._rendered(("executor", "fixer", "guard"))
+        for name, text in prompts.items():
+            pins = list(self.CONTEXT_PARTS.items()) + [("list", self.CONTEXT_LISTS[name])]
+            for part, needles in pins:
+                (sentence,) = self._matching(text, needles)
+                self.assertEqual(self._matching(text.replace(sentence, ""), needles), [], f"{name}: {part}")
+
+    def test_executor_and_fixer_allow_the_context_command(self):
+        prompts, _ = self._rendered(("executor", "fixer"))
+        earlier = ("`masflow.py related-tests`", "`masflow.py checks`", "the project's test commands",
+                   "the project's check commands in check mode", "read-only `git diff` / `git status` / `git show`")
+        for name, text in prompts.items():
+            line = next(l for l in text.splitlines() if "Allowed shell commands ONLY" in l)
+            for needle in ("`masflow.py context`", *earlier):
+                self.assertIn(needle, line, f"{name}: {needle}")
+
+    def test_only_shell_roles_name_the_context_command(self):
+        for name in ("planner", "researcher", "architect"):
+            body = (masflow.CORE_DIR / f"{name}.md").read_text(encoding="utf-8")
+            self.assertNotIn("masflow.py context", body, name)
+            self.assertNotIn("MASFLOW_CLI}} context", body, name)
+
+    def test_context_command_is_registered(self):
+        argv = sys.argv
+        sys.argv = ["masflow.py", "context", "--help"]
+        try:
+            with self.assertRaises(SystemExit) as raised, contextlib.redirect_stdout(io.StringIO()):
+                masflow.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(raised.exception.code, 0)
 
     def test_prompts_stay_small(self):
         # a prompt is read on every run of its agent: keep each core file under its limit
