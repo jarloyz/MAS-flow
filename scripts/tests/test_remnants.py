@@ -176,7 +176,8 @@ class PointerTest(unittest.TestCase):
                        else masflow.CLAUDE_AGENT_ADAPTER.format(shell=""))
             rendered = masflow.full_prompt(agent, values, adapter)
             for needle in ROUTING_NEEDLES:
-                self.assertEqual(rendered.count(needle), 1, f"{role}: {needle}")
+                expected = 0 if role == "orchestrator" and needle == ROUTING_NEEDLES[1] else 1
+                self.assertEqual(rendered.count(needle), expected, f"{role}: {needle}")
 
     def test_docs_use_the_same_sev_values(self):
         expected = {"blocker", "high", "med", "low", "info"}

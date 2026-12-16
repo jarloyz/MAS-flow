@@ -32,7 +32,9 @@ specialization. A project agent with the same name as a core/pack agent replaces
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -415,8 +417,44 @@ You are used directly by the Human, outside the MAS-Flow pipeline: talk to them 
 """
 
 
+SHARED_SOURCE = "agents/core/_shared.md"
+
+
+def shared_audience(agent: Agent) -> str:
+    """`orchestrator` only for the core orchestrator (it may extend, never replace); everything else is `agents`."""
+    core_orchestrator = agent.name == "orchestrator" and agent.is_orchestrator and agent.chain[:1] == ["core"]
+    return "orchestrator" if core_orchestrator else "agents"
+
+
+def shared_source_problems() -> list[str]:
+    """Role-marking problems of the shared protocol source, one named line each (never raises)."""
+    try:
+        import sharedroles
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        return [f"{SHARED_SOURCE}: role marking cannot be checked, sharedroles import failed: {escape_ascii(exc)}"]
+    try:
+        text = (CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        return [f"{SHARED_SOURCE}: cannot be read: {escape_ascii(exc)}"]
+    try:
+        return [f"{SHARED_SOURCE}: {problem}" for problem in sharedroles.problems(text)]
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        return [f"{SHARED_SOURCE}: role marking cannot be checked: {escape_ascii(exc)}"]
+
+
+def shared_protocol(agent: Agent) -> str:
+    """The shared protocol text for the agent: only `_shared.md` itself is read for markers, never a body or config text."""
+    try:
+        import sharedroles
+        text = (CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+        return sharedroles.select(text, shared_audience(agent))
+    except (ImportError, OSError, UnicodeError, ValueError) as exc:
+        print(f"masflow: {SHARED_SOURCE}: cannot render the shared protocol for {agent.name}: {escape_ascii(exc)}", file=sys.stderr)
+        sys.exit(1)
+
+
 def full_prompt(agent: Agent, values: dict[str, str], adapter: str) -> str:
-    shared = STANDALONE_PROTOCOL if agent.is_standalone else (CORE_DIR / "_shared.md").read_text(encoding="utf-8")
+    shared = STANDALONE_PROTOCOL if agent.is_standalone else shared_protocol(agent)
     text = f"{agent.body.rstrip()}\n\n---\n\n{shared.rstrip()}\n\n---\n\n{adapter.strip()}\n"
     return substitute(text, values, agent.name)
 
@@ -690,6 +728,9 @@ def cmd_sync(ws: Workspace) -> None:
     agents = resolve_agents(ws)
     if not any(a.is_orchestrator for a in agents.values()):
         die("no orchestrator agent found")
+    source_problems = shared_source_problems()
+    if source_problems:
+        die("shared protocol role marking has problems, nothing written:\n" + "\n".join(f"  - {p}" for p in source_problems))
     values = placeholder_values(ws, agents)
     changes = []
     for runtime in ws.config.get("runtimes", ["claude-code"]):
@@ -768,6 +809,24 @@ def area_gate(ws: Workspace, mode: str, story: str) -> None:
     emit(gitops.envelope(status, summary, {"areas": lines}, summary), ascii_only=True)
 
 
+ORCHESTRATOR_ADAPTERS = {"claude-code": CLAUDE_ORCHESTRATOR_ADAPTER, "opencode": OPENCODE_ORCHESTRATOR_ADAPTER}
+
+
+def orchestrator_sizes(ws: Workspace, agents: dict[str, Agent], values: dict[str, str]) -> dict[str, int]:
+    """UTF-8 bytes of the rendered orchestrator prompt per configured known runtime; empty when there is nothing to measure.
+
+    Rendering a prompt may call `die` (SystemExit): the caller decides what that means.
+    """
+    orchestrator = agents.get("orchestrator")
+    if orchestrator is None:
+        return {}
+    return {
+        runtime: len(full_prompt(orchestrator, values, ORCHESTRATOR_ADAPTERS[runtime]).encode("utf-8"))
+        for runtime in ws.config.get("runtimes", ["claude-code"])
+        if runtime in ORCHESTRATOR_ADAPTERS
+    }
+
+
 def cmd_check(ws: Workspace) -> None:
     problems: list[str] = []
     agents = resolve_agents(ws)
@@ -780,6 +839,7 @@ def cmd_check(ws: Workspace) -> None:
             problems.append(f"agent {agent.name}: missing description")
         if not agent.is_orchestrator and not agent.is_standalone and not agent.meta.get("tools"):
             problems.append(f"agent {agent.name}: no tools declared")
+    problems += shared_source_problems()
     for name in ws.config.get("models", {}):
         if name not in agents:
             problems.append(f"config.models: unknown agent '{name}'")
@@ -843,6 +903,31 @@ def cmd_check(ws: Workspace) -> None:
         problems += budget_report["problems"]
     except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
         problems.append(f"config.state_budgets: cannot be validated, statebudget import failed: {exc}")
+    prompt_lines: list[str] = []
+    prompt_warnings: list[str] = []
+    try:
+        import promptbudget
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        problems.append(f"config.prompt_budgets: cannot be validated, promptbudget import failed: {escape_ascii(exc)}")
+    else:
+        sizes: dict[str, int] = {}
+        reason = ""
+        captured = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(captured):
+                sizes = orchestrator_sizes(ws, agents, values)
+        except SystemExit:  # `die` raises SystemExit, which `except Exception` misses
+            reason = escape_ascii(captured.getvalue().strip(), 120)
+        except Exception as exc:  # noqa: BLE001 - one problem line with the reason, not a traceback
+            reason = escape_ascii(f"{type(exc).__name__}: {exc}", 120)
+        shared_failed = f"{SHARED_SOURCE}: cannot render the shared protocol" in captured.getvalue()
+        if reason and shared_failed and any(problem.startswith(f"{SHARED_SOURCE}:") for problem in problems):
+            reason = "the shared protocol problem above"
+        if not sizes:
+            problems.append("orchestrator prompt: cannot be measured" + (f": {reason}" if reason else ""))
+        prompt_report = promptbudget.check(ws.config, sizes)
+        prompt_lines, prompt_warnings = prompt_report["lines"], prompt_report["warnings"]
+        problems += prompt_report["problems"]
     problems += planlane.config_problems(ws.config)
     if "phases" in ws.config:
         try:
@@ -865,6 +950,10 @@ def cmd_check(ws: Workspace) -> None:
         print("state-file budgets:")
         print("\n".join(f"  {line}" for line in budget_lines))
 
+    if prompt_lines:
+        print("prompt budgets:")
+        print("\n".join(f"  {line}" for line in prompt_lines))
+
     if problems:
         print("masflow check: problems found")
         print("\n".join(f"  - {p}" for p in problems))
@@ -872,6 +961,10 @@ def cmd_check(ws: Workspace) -> None:
     if budget_warnings:
         print(f"masflow check: warnings — {len(budget_warnings)} state files over budget")
         print("\n".join(f"  ~ {w}" for w in budget_warnings))
+    if prompt_warnings:
+        print(f"masflow check: warnings — {len(prompt_warnings)} orchestrator prompts over budget")
+        print("\n".join(f"  ~ {w}" for w in prompt_warnings))
+    if budget_warnings or prompt_warnings:
         sys.exit(EXIT_CODES["warnings"])
     print(f"masflow check: OK ({len(agents)} agents, {len(ws.config.get('projects', []))} projects)")
 
@@ -1366,6 +1459,7 @@ def cmd_panel(ws: Workspace, args: argparse.Namespace) -> None:
 
 
 def cmd_stats(ws: Workspace, args: argparse.Namespace) -> None:
+    import contextpeaks  # lazy: only `stats` needs it
     import gateyield  # lazy: only `stats` needs it
 
     try:
@@ -1399,11 +1493,13 @@ def cmd_stats(ws: Workspace, args: argparse.Namespace) -> None:
     report["human_contacts"] = stats.human_contacts(scoped)
     report["tokens_per_story"] = (stats.tokens_per_story(stats.story_windows(scoped), stats.token_records(loaded, args.days))
                                   if loaded else None)
+    report["context_peaks"] = (contextpeaks.peaks(contextpeaks.read_main_sessions(directory), loaded, stats.story_windows(scoped), args.days)
+                               if directory else None)
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=True))
     else:
         print(gateyield.ascii_only(stats.render(report) + "\n\n" + gateyield.render_text(rows, report["escapes"], stats.table)
-                                      + "\n\n" + stats.render_story(report)))
+                                      + "\n\n" + stats.render_story(report) + "\n\n" + contextpeaks.render(report["context_peaks"])))
 
 
 def board_counts(ws: Workspace) -> dict[str, int]:

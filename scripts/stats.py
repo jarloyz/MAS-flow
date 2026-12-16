@@ -190,8 +190,11 @@ def _usage_row(entry: dict, when: datetime) -> tuple | None:
     return (when, message_id, *values, "assistant")
 
 
-def _read_transcript(path: str, kind: str) -> Transcript:
-    """Bounded read: lines over MAX_LINE are discarded in chunks, reading stops at the size seen at open."""
+def _read_transcript(path: str, kind: str, skip_sidechain: bool = False) -> Transcript:
+    """Bounded read: lines over MAX_LINE are discarded in chunks, reading stops at the size seen at open.
+
+    With `skip_sidechain` a record marked `isSidechain: true` adds no time, peak or usage.
+    """
     descriptor, size = _open_regular(path)
     previous = first = None
     active = idle = 0.0
@@ -219,6 +222,8 @@ def _read_transcript(path: str, kind: str) -> Transcript:
                 entry = json.loads(text)
             except (ValueError, RecursionError):
                 skipped += 1
+                continue
+            if skip_sidechain and isinstance(entry, dict) and entry.get("isSidechain") is True:
                 continue
             when = parse_time(entry.get("timestamp")) if isinstance(entry, dict) else None
             if when is None:
@@ -380,6 +385,14 @@ def token_records(loaded: Loaded, days: int | None) -> list[tuple]:
     return [row for transcript in recent(loaded, days) for row in transcript.usage]
 
 
+def window_of(ordered: list[dict], when: datetime) -> dict | None:
+    """The window of `ordered` (latest start first) that holds `when`: the one that started last wins, else None."""
+    for window in ordered:
+        if window["start"] <= when and (window["end"] is None or when <= window["end"]):
+            return window
+    return None
+
+
 def tokens_per_story(windows: list[dict], records: list[tuple]) -> dict:
     """Tokens of `message.usage` per story, once per message id, by record timestamp; the rest is `unattributed`."""
     ordered = sorted(windows, key=lambda window: window["start"], reverse=True)
@@ -390,11 +403,8 @@ def tokens_per_story(windows: list[dict], records: list[tuple]) -> dict:
         if message_id in seen:
             continue
         seen.add(message_id)
-        target = unattributed
-        for window in ordered:
-            if window["start"] <= when and (window["end"] is None or when <= window["end"]):
-                target = per_story[window["story"]]
-                break
+        window = window_of(ordered, when)
+        target = per_story[window["story"]] if window else unattributed
         for kind, value in zip(TOKEN_KINDS, values):
             target[kind] += value
     return {"per_story": per_story, "unattributed": unattributed}
