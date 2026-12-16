@@ -242,8 +242,8 @@ class GrammarTest(unittest.TestCase):
         self.assertEqual(sharedroles.problems(source_text()), [])
         sections = [line for line in source_text().split("\n") if line.startswith("### ")]
         self.assertEqual(len(sections), 10)
-        self.assertEqual(source_text().count("<!-- @all -->"), 10)
-        self.assertEqual(source_text().count("<!-- @agents -->"), 0)
+        self.assertEqual(source_text().count("<!-- @all -->"), 8)
+        self.assertEqual(source_text().count("<!-- @agents -->"), 2)
 
     def test_bad_marking_names_the_section(self):
         cases = {
@@ -464,7 +464,7 @@ class PromptsTest(unittest.TestCase):
 
     def test_whole_protocol_holds_with_agents_only_parts(self):
         source = source_text()
-        source = source.replace("### Universal rules\n<!-- @all -->", "### Universal rules\n<!-- @agents -->")
+        source = source.replace("### Handoff front matter (machine-readable, never remove keys)\n<!-- @all -->", "### Handoff front matter (machine-readable, never remove keys)\n<!-- @agents -->")
         line = "- A re-audit after a fix covers the fix diff plus the gate's own open findings, never the whole story again."
         self.assertIn(line, source)
         source = source.replace(line, f"<!-- @begin agents -->\n{line}\n<!-- @end -->", 1)

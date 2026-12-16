@@ -63,7 +63,11 @@ class RenderTest(unittest.TestCase):
                             masflow.OPENCODE_ORCHESTRATOR_ADAPTER if agent.is_orchestrator else masflow.OPENCODE_AGENT_ADAPTER):
                 text = masflow.full_prompt(agent, values, adapter)
                 self.assertEqual(masflow.PLACEHOLDER.findall(text), [], f"{agent.name}: unresolved placeholders")
-                self.assertTrue("Result envelope" in text, f"{agent.name}: shared protocol missing")
+                if agent.name == "orchestrator":
+                    self.assertTrue("MAS-FLOW SHARED PROTOCOL" in text, f"{agent.name}: shared protocol missing")
+                    self.assertNotIn("Result envelope", text, f"{agent.name}: emits no envelope")
+                else:
+                    self.assertTrue("Result envelope" in text, f"{agent.name}: shared protocol missing")
 
     def test_sync_writes_agents_and_skill(self):
         with tempfile.TemporaryDirectory() as tmp:
