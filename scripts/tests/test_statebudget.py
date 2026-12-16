@@ -158,6 +158,75 @@ class StateBudgetTest(unittest.TestCase):
         self.assertEqual(len(report["warnings"]), 2)
         self.assertEqual(report["problems"], [])
 
+    def test_probe_read_capped_dir_fd_refuses_a_symlink(self) -> None:
+        (self.dir / "real.md").write_text("secret", encoding="utf-8")
+        os.symlink(self.dir / "real.md", self.dir / "link.md")
+        descriptor = os.open(self.dir, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, descriptor)
+        self.assertEqual(statebudget.read_capped("real.md", dir_fd=descriptor), (6, b"secret"))
+        with self.assertRaises(ValueError):
+            statebudget.read_capped("link.md", dir_fd=descriptor)
+
+    def test_read_capped_refuses_unsafe_files(self) -> None:
+        (self.dir / "real.md").write_text("x" * 100, encoding="utf-8")
+        os.symlink(self.dir / "real.md", self.dir / "link.md")
+        os.mkfifo(self.dir / "pipe.md")
+        (self.dir / "sub.md").mkdir()
+        for name in ("link.md", "pipe.md", "sub.md"):
+            outcome: list[object] = []
+
+            def attempt(name: str = name, outcome: list[object] = outcome) -> None:
+                try:
+                    statebudget.read_capped(self.dir / name)
+                except (OSError, ValueError) as exc:
+                    outcome.append(exc)
+
+            worker = threading.Thread(target=attempt, daemon=True)
+            worker.start()
+            worker.join(5)
+            self.assertFalse(worker.is_alive(), name)
+            self.assertEqual(len(outcome), 1, name)
+        self.assertEqual(statebudget.read_capped(self.dir / "real.md", cap=10), (100, b"x" * 10))
+
+    def area(self, name: str, size: int) -> dict:
+        return {"file": name, "bytes": size, "text": "## big\n" + "y" * size}
+
+    def test_split_budgets_warn_and_strict_fails(self) -> None:
+        self.write_all()
+        (self.dir / "lessons.md").write_text("## s\n" + "z" * 9000, encoding="utf-8")
+        areas = [self.area("areas/lessons/a.md", 13000), self.area("areas/lessons/b.md", 10)]
+        report = statebudget.check(self.dir, {}, indexes=["lessons.md"], areas=areas)
+        self.assertTrue(any(line.startswith("lessons.md (index): ") and "budget 8192 B (default)" in line for line in report["lines"]))
+        self.assertTrue(any(line.startswith("areas/lessons/a.md (area): 13000 B, budget 12288 B") for line in report["lines"]))
+        self.assertEqual([line for line in report["lines"] if not line.startswith("  ")][6:8], [
+            line for line in report["lines"] if "(area)" in line])
+        self.assertEqual(len(report["warnings"]), 2)
+        self.assertIn("(state_budgets.index = 8192)", report["warnings"][0])
+        self.assertIn("areas/lessons/a.md is 13000 B (state_budgets.area = 12288)", report["warnings"][1])
+        self.assertEqual(report["problems"], [])
+        strict = {"state_budgets": {"strict": True, "index": 20000, "area": 5}}
+        report = statebudget.check(self.dir, strict, indexes=["lessons.md"], areas=areas)
+        self.assertEqual(report["warnings"], [])
+        self.assertEqual(len(report["problems"]), 2)
+        self.assertIn("state_budgets.area = 5", report["problems"][0])
+        self.assertIn("budget 20000 B (config)", " ".join(report["lines"]))
+        named = {"state_budgets": {"lessons.md": 10}}
+        report = statebudget.check(self.dir, named, indexes=["lessons.md"])
+        self.assertIn("budget 8192 B (default)", next(l for l in report["lines"] if l.startswith("lessons.md (index)")))
+        escaped = statebudget.check(self.dir, {}, areas=[self.area("areas/x/\x1b[31m.md", 1)])
+        self.assertTrue(any("\\x1b" in line for line in escaped["lines"]))
+        self.assertFalse(any("\x1b" in line for line in escaped["lines"]))
+        plain = statebudget.check(self.dir, {})
+        self.assertEqual(plain, statebudget.check(self.dir, {}, indexes=(), areas=()))
+
+    def test_bad_split_budget_is_a_config_problem(self) -> None:
+        for key in ("index", "area"):
+            for value in (0, -1, "10", 1.5, True, None):
+                report = statebudget.check(self.dir, {"state_budgets": {key: value}})
+                self.assertEqual(report["lines"], [], (key, value))
+                self.assertEqual(report["problems"], [f"config.state_budgets.{key} must be a positive integer"])
+            self.assertEqual(statebudget.config_problems({"state_budgets": {key: 5}}), [])
+
 
 if __name__ == "__main__":
     unittest.main()
