@@ -1,6 +1,6 @@
 # MAS-Flow Protocol (v1)
 
-The contract every agent and runtime follows. The canonical, agent-facing version lives in [`agents/core/_shared.md`](../agents/core/_shared.md) and is appended to every generated agent; this page explains it. Where this page and an agent prompt disagree, the prompt in `agents/core/` wins.
+The contract every agent and runtime follows. The canonical, agent-facing version lives in [`agents/core/_shared.md`](../agents/core/_shared.md) and is appended to every generated agent in full, except the core orchestrator, which gets only the parts marked for it (see [`claude_code.md`](claude_code.md#2-generation)); this page explains it. Where this page and an agent prompt disagree, the prompt in `agents/core/` wins.
 
 ## 1. State files
 
@@ -70,6 +70,8 @@ Every agent re-reads the state files on every run, so their size is paid hundred
 | `active_rules` / `active_rules_kb` | 30 / 8 KB | Rules are read by every agent forever; graduate them to deterministic checks. |
 
 **State-file budgets.** `masflow.py check` also measures six state files in bytes, configurable in `masflow.config.json → state_budgets`. Defaults, in `STATE_FILES` order: `core_architecture.md` 12288, `product_map.md` 32768, `functional_map.md` 24576, `repository_map.md` 16384, `lessons.md` 16384, `history.md` 32768. Over budget is a warning; `state_budgets.strict` true makes it a failure. Bad values fail closed. The report names the largest `##` sections as split or rotation candidates. `masflow.py lessons-rotate` is a dry run by default; `--apply` writes the archive first, then shortens `lessons.md`. The orchestrator or the Human runs `masflow.py lessons-rotate --apply` in Phase 6, never another agent. No allow entry exists for lessons-rotate on purpose, so the call is never pre-approved by the allow list. A split document has its own budgets: `state_budgets.index` 8192 for the index and `state_budgets.area` 12288 for each area file, with the same warning or failure under `state_budgets.strict`; an area over 1 MiB or an index over 4 MiB is always an error. See [`area-files.md`](area-files.md).
+
+**Prompt budget.** `masflow.py check` also measures the rendered orchestrator prompt, per configured runtime, in UTF-8 bytes. The size is the prompt as generated, without its generated front matter. It is set in `masflow.config.json → prompt_budgets.orchestrator` (a positive integer) and defaults to 48128 bytes. Over budget is a warning; `prompt_budgets.strict` true makes it a failure. Unknown keys and bad values in the block fail closed.
 
 ## 4. Statuses and the result envelope
 
@@ -197,6 +199,9 @@ The Human decides: the option, the track (when the orchestrator proposes it), an
 - lead time, events, rejections and Human stops per story;
 - runs versus rejections per gate;
 - active time, runs, peak context and output size per agent;
-- exceeded context budgets.
+- exceeded context budgets;
+- the peak context of the main session per story, and the peak context per agent role with the number of its runs and of those measured.
+
+Peak context is input plus cache write plus cache read of one model call. A peak shown as `unavailable` or a role shown as `(unattributed)` is not zero: it means no measurement or no known role. When transcript files or records could not be read, every peak is a lower bound, and the report says how many were skipped. A story's figure includes every main session active in its window, so concurrent sessions are counted together.
 
 Change one thing at a time (a gate policy, a budget, a model) and compare before and after.

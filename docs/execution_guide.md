@@ -7,7 +7,7 @@ MAS-Flow is a methodology with a reference implementation. There are two ways to
 
 ## 1. Agents are the prompts in `agents/`
 
-Do not write personas from memory: each role is defined by its file in [`agents/core/`](../agents/core/) (plus stack specializations in `agents/packs/`), with the shared protocol [`_shared.md`](../agents/core/_shared.md) appended. `masflow.py sync` renders them for a workspace — placeholders such as `{{HANDOFF}}` or `{{TEST_COMMANDS}}` replaced with your paths and commands — into `.claude/agents/` or `.opencode/agents/`. With another framework, use those rendered files as system prompts.
+Do not write personas from memory: each role is defined by its file in [`agents/core/`](../agents/core/) (plus stack specializations in `agents/packs/`), with the shared protocol [`_shared.md`](../agents/core/_shared.md) appended. `masflow.py sync` renders them for a workspace — placeholders such as `{{HANDOFF}}` or `{{TEST_COMMANDS}}` replaced with your paths and commands — into `.claude/agents/` or `.opencode/agents/`. With another framework, use those rendered files as system prompts, not `_shared.md` pasted by hand: the source carries role markers that `sync` removes.
 
 ## 2. What each agent receives
 
