@@ -1366,6 +1366,7 @@ def cmd_panel(ws: Workspace, args: argparse.Namespace) -> None:
 
 
 def cmd_stats(ws: Workspace, args: argparse.Namespace) -> None:
+    import contextpeaks  # lazy: only `stats` needs it
     import gateyield  # lazy: only `stats` needs it
 
     try:
@@ -1399,11 +1400,13 @@ def cmd_stats(ws: Workspace, args: argparse.Namespace) -> None:
     report["human_contacts"] = stats.human_contacts(scoped)
     report["tokens_per_story"] = (stats.tokens_per_story(stats.story_windows(scoped), stats.token_records(loaded, args.days))
                                   if loaded else None)
+    report["context_peaks"] = (contextpeaks.peaks(contextpeaks.read_main_sessions(directory), loaded, stats.story_windows(scoped), args.days)
+                               if directory else None)
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=True))
     else:
         print(gateyield.ascii_only(stats.render(report) + "\n\n" + gateyield.render_text(rows, report["escapes"], stats.table)
-                                      + "\n\n" + stats.render_story(report)))
+                                      + "\n\n" + stats.render_story(report) + "\n\n" + contextpeaks.render(report["context_peaks"])))
 
 
 def board_counts(ws: Workspace) -> dict[str, int]:
