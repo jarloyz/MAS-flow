@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import re
 import stat
 import unicodedata
 from collections import deque
@@ -67,9 +66,25 @@ def _is_literal(segment: str) -> bool:
     return not any(char in segment for char in _WILDCARDS)
 
 
-def _compile(segment: str) -> re.Pattern[str]:
-    parts = ["[^/]*" if char == "*" else "[^/]" if char == "?" else re.escape(char) for char in segment]
-    return re.compile("".join(parts), re.DOTALL)
+def _wild_match(pattern: str, name: str) -> bool:
+    """Whole-name match of `*` (any run of characters) and `?` (one character); backtracks only to the last `*`."""
+    p = n = 0
+    star = mark = -1
+    while n < len(name):
+        if p < len(pattern) and pattern[p] == "*":
+            star, mark = p, n
+            p += 1
+        elif p < len(pattern) and (pattern[p] == "?" or pattern[p] == name[n]):
+            p += 1
+            n += 1
+        elif star >= 0:
+            mark += 1
+            p, n = star + 1, mark
+        else:
+            return False
+    while p < len(pattern) and pattern[p] == "*":
+        p += 1
+    return p == len(pattern)
 
 
 def _check_prefix(root: Path, literals: tuple[str, ...], final_is_file: bool) -> str | None:
@@ -117,13 +132,6 @@ def _closure(rest: tuple[str, ...], positions: Collection[int]) -> frozenset[int
 
 
 def _walk(start: Path, rest: tuple[str, ...], max_entries: int) -> Found:
-    patterns: dict[str, re.Pattern[str]] = {}
-
-    def matches(segment: str, name: str) -> bool:
-        if segment not in patterns:
-            patterns[segment] = _compile(segment)
-        return patterns[segment].fullmatch(name) is not None
-
     used = 0
     last = len(rest) - 1
     queue: deque[tuple[Path, frozenset[int]]] = deque([(start, _closure(rest, {0}))])
@@ -146,7 +154,7 @@ def _walk(start: Path, rest: tuple[str, ...], max_entries: int) -> Found:
             continue
         for name, is_dir, is_file in sorted(listing):
             if is_file:
-                if any(p == last and matches(rest[p], name) for p in positions):
+                if any(p == last and _wild_match(rest[p], name) for p in positions):
                     return Found("matched", used)
             elif is_dir:
                 skipped = name in SKIPPED_DIRS
@@ -156,7 +164,7 @@ def _walk(start: Path, rest: tuple[str, ...], max_entries: int) -> Found:
                     if segment == "**":
                         if not skipped:
                             following.add(position)
-                    elif position < last and matches(segment, name) and (not skipped or (_is_literal(segment) and segment == name)):
+                    elif position < last and _wild_match(segment, name) and (not skipped or (_is_literal(segment) and segment == name)):
                         following.add(position + 1)
                 if following:
                     queue.append((directory / name, _closure(rest, following)))

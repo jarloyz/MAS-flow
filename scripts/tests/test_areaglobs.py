@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -175,6 +176,23 @@ class AreaGlobsTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(result.outcome, "none")
         self.assertEqual(self.find("/".join(["**"] * 12) + "/x.txt").outcome, "matched")
+
+    def test_wildcard_heavy_globs_do_not_backtrack(self) -> None:
+        (self.root / ("a" * 40)).write_text("x", encoding="utf-8")
+        script = (
+            "import sys, pathlib\n"
+            f"sys.path.insert(0, {str(Path(areaglobs.__file__).resolve().parent)!r})\n"
+            "import areaglobs\n"
+            "for text in (sys.argv[2], sys.argv[3]):\n"
+            "    glob = areaglobs.parse('app:' + text, ['app'])\n"
+            "    print(areaglobs.search(pathlib.Path(sys.argv[1]), glob).outcome)\n"
+        )
+        heavy = "*?" * 12 + "*Z"
+        same = "*a" * 20 + "*Z"
+        done = subprocess.run([sys.executable, "-c", script, str(self.root), heavy, same], capture_output=True,
+                              text=True, timeout=20, check=True)
+        self.assertEqual(done.stdout.split(), ["none", "none"])
+        self.assertEqual(self.find("*?" * 12 + "*").outcome, "matched")
 
 
 if __name__ == "__main__":

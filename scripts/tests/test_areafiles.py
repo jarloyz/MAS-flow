@@ -350,6 +350,19 @@ class AreaFilesTest(unittest.TestCase):
         self.assertEqual(len(report["problems"]), 1)
         self.assertIn("covers entry 'a:linkdir/x.py' goes through a symbolic link", report["problems"][0])
 
+    def test_unopenable_state_directory_is_a_run_problem(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root can open any directory")
+        os.chmod(self.state, 0o311)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        report = self.run_inspect()
+        self.assertEqual(report["problems"], ["state directory: cannot be opened or listed; no area file is read"])
+        self.assertEqual(report["areas"], [])
+
+    def test_missing_state_directory_has_no_problem(self) -> None:
+        report = areafiles.inspect(self.dir / "no-such-state", self.projects)
+        self.assertEqual((report["problems"], report["warnings"], report["areas"]), ([], [], []))
+
     def test_unsafe_area_files_are_problems_without_blocking(self) -> None:
         secret = self.dir / "secret.txt"
         put(secret, "SECRETTEXT")

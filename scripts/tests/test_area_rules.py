@@ -27,7 +27,8 @@ D = {
 S3 = {
     "intro": ("first line is exactly", MARKER, "not loading the whole state directory"),
     "a": ("(a)", "read every area file it lists"),
-    "b": ("(b)", "`areas/<document stem>/<name>.md`", "without opening any other listed path"),
+    "b": ("(b)", "`areas/<document stem>/<name>.md`", "without opening any other listed path",
+          "`<name>` has only lowercase letters, digits, `-` and `_`"),
     "c": ("(c)", "area lines", "does not start with the marker", "`needs_human`"),
     "d": ("(d)", "starts with the marker", "lists no area", "`needs_human`"),
     "e": ("(e)", "cannot be read", "never work on a partial document"),

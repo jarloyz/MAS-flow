@@ -133,13 +133,15 @@ def _parse_header(text: str) -> tuple[list[str], list[str]]:
     if not inner.strip(" "):
         return [], reasons + ["covers list is empty"]
     entries: list[str] = []
+    seen: set[str] = set()
     for piece in inner.split(","):
         entry = piece.strip(" ")
         if not entry:
             reasons.append("covers list has an empty entry")
-        elif entry in entries:
+        elif entry in seen:
             reasons.append(f"covers entry repeated: '{_clip(entry)}'")
         else:
+            seen.add(entry)
             entries.append(entry)
     if len(entries) > MAX_GLOBS:
         reasons.append(f"covers has {len(entries)} entries, more than {MAX_GLOBS}")
@@ -220,8 +222,11 @@ class _Run:
             try:
                 root: int | None = os.open(self.state_dir, os.O_RDONLY | os.O_DIRECTORY)
                 stack.callback(os.close, root)
+            except FileNotFoundError:
+                root = None
             except OSError:
                 root = None
+                self.run.append("state directory: cannot be opened or listed; no area file is read")
             status, areas_fd, entries = _open_dir(_AREAS, root, stack)
             self._areas_directory(status, areas_fd, entries, stems)
             for name in DOCUMENTS:
@@ -304,15 +309,17 @@ class _Run:
                 reason = f"index marker on line {number} is not on the first line, or is misspelled"
             self.problem(name, f"{name}: {reason}")
         listed: list[str] = []
+        listed_set: set[str] = set()
         for number, line in doc.outside:
             if not _AREA_LINE.match(line):
                 continue
             area, reason = _parse_area_line(line, stem)
             if area is None:
                 self.problem(name, f"{name}: line {number}: {reason}: '{_clip(line)}'")
-            elif area in listed:
+            elif area in listed_set:
                 self.problem(name, f"{name}: line {number}: area '{area}' is listed more than once")
             else:
+                listed_set.add(area)
                 listed.append(area)
         if not listed:
             self.problem(name, f"{name}: index lists no area")

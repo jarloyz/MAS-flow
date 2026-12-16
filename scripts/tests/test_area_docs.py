@@ -89,9 +89,11 @@ class AreaDocsTest(unittest.TestCase):
                        "`echo` keeps a newline between areas", "'^This document is split: '",
                        "remove the one-line pointers that the documenter added", "mv .masflow/<document stem>.joined.md",
                        "diff .masflow/<document stem>.md .masflow/<document stem>.joined.md | grep '^< '",
-                       "grep -v -e '^< - area: ' -e '^< <!-- masflow:index' -e '^< This document is split: '",
-                       "must print nothing, because from the index only the marker, the area lines and the first text line may be missing"):
+                       "must print only the marker line, the first text line and one line per area the index lists",
+                       "An area line that was an example inside a code fence in the index is dropped by the `grep -v` above",
+                       "put it back into the joined file, at its place in the text, before the `mv`"):
             self.assertIn(needle, items[2])
+        self.assertNotIn("grep -v -e '^< ", items[2])
         self.assertIn("grep -vxFf .masflow/<document stem>.md", items[3])
         self.assertIn("Remove `.masflow/areas/<document stem>/`", items[4])
         self.assertIn("Stop if one differs", items[1])

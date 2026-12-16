@@ -22,7 +22,7 @@ from tests.test_pipeline import CliCase, HygieneCliMixin, make_repo
 MARKER = areafiles.MARKER
 FIRST_LINE = "This document is split: read every area file listed below before using it."
 BUDGET_LINE = re.compile(r"^  \S+\.md(?: \((?:index|area)\))?: (?:\d+ B|absent|unreadable)", re.M)
-MOVED_LOG = "- 2026-01-01 HU-1 slice 1 — guard: cause ‮ \x85 \U000e0041 end"
+MOVED_LOG = "- 2026-01-01 HU-1 slice 1 — guard: cause \u202e \x85 \U000e0041 end"
 
 
 def read_text(path: Path) -> str:
@@ -335,7 +335,7 @@ class AreasCliTest(HygieneCliMixin, CliCase):
 
     def test_broken_module_is_one_problem_line(self) -> None:
         breakages = {
-            "raises": mock.patch.object(areafiles, "inspect", side_effect=RuntimeError("boom ‮ \x85")),
+            "raises": mock.patch.object(areafiles, "inspect", side_effect=RuntimeError("boom \u202e \x85")),
             "no import": mock.patch.dict(sys.modules, {"areafiles": None}),
         }
         for label, patched in breakages.items():
@@ -403,7 +403,7 @@ class AreasCliTest(HygieneCliMixin, CliCase):
 
     def test_archive_refuses_when_areas_cannot_be_checked(self) -> None:
         before = self.refusal_setup()
-        with mock.patch.object(areafiles, "inspect", side_effect=RuntimeError("boom ‮")):
+        with mock.patch.object(areafiles, "inspect", side_effect=RuntimeError("boom \u202e")):
             code, output = self.run_cli("archive-story")
         envelope = json.loads(output)
         self.assertEqual((code, envelope["status"]), (1, "error"), output)
@@ -413,6 +413,20 @@ class AreasCliTest(HygieneCliMixin, CliCase):
         self.assertEqual(self.tree("slices"), before["slices"])
         self.assertEqual(len(self.new_log_lines(before["handoff"])), 1)
         self.assertEqual([e["agent"] for e in self.events() if e["mode"] == "archive_story"], ["masflow"])
+
+    def test_archive_refuses_an_unopenable_state_directory(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root can open any directory")
+        self.start_story()
+        self.split()
+        os.chmod(self.state_dir, 0o311)
+        self.addCleanup(os.chmod, self.state_dir, 0o755)
+        code, output = self.run_cli("archive-story")
+        os.chmod(self.state_dir, 0o755)
+        envelope = json.loads(output)
+        self.assertEqual((code, envelope["status"]), (masflow.EXIT_CODES["needs_human"], "needs_human"), output)
+        self.assertEqual(envelope["data"]["areas"], ["state directory: cannot be opened or listed; no area file is read"])
+        self.assertFalse(self.archived())
 
     def test_override_cannot_skip_area_problems(self) -> None:
         before = self.refusal_setup()
@@ -448,7 +462,7 @@ class AreasCliTest(HygieneCliMixin, CliCase):
         lessons = self.state_dir / "lessons.md"
         self.put("lessons.md", read_text(lessons).rstrip("\n") + "\n" + MOVED_LOG + "\n")
         raw = lessons.read_bytes()
-        for char in ("‮", "\x85", "\U000e0041"):
+        for char in ("\u202e", "\x85", "\U000e0041"):
             self.assertIn(char.encode("utf-8"), raw)
         for args in ((), ("--apply",)):
             with self.subTest(args=args):
@@ -459,7 +473,7 @@ class AreasCliTest(HygieneCliMixin, CliCase):
                 self.assertEqual(json.loads(out)["data"]["appended"]["Log"], [MOVED_LOG])
         archive = read_text(self.state_dir / "lessons_archive.md")
         self.assertIn(MOVED_LOG, archive)
-        odd = Path(self.tmp.name) / "a‮b"
+        odd = Path(self.tmp.name) / "a\u202eb"
         odd.mkdir()
         self.root = make_repo(odd, with_origin=False)
         self.assertEqual(self.run_cli("init", "--yes")[0], 0)
@@ -473,7 +487,7 @@ class AreasCliTest(HygieneCliMixin, CliCase):
         self.assertIn("\\u202e", out)
         self.assertIn("\\u202e", err)
         self.assertTrue(out.isascii() and err.isascii(), out + err)
-        self.assertIn("a‮b", json.loads(out)["data"]["reason"])
+        self.assertIn("a\u202eb", json.loads(out)["data"]["reason"])
 
     # ---- docs and prompts
 
