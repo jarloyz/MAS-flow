@@ -47,7 +47,7 @@ This applies to every task that writes `core_architecture.md`, `product_map.md`,
 - When no area matches, never force the text into an unrelated area.
 - In the maps, first read the Format section of `{{MASFLOW_DOCS}}/area-files.md`, then create an area with `covers` for those files (to cover everything below a folder the glob is `<project>:<path>/**/*`) and list it in the index in the same run.
 - In `core_architecture.md` propose the new area instead of creating it.
-- Before moving or shortening existing text, append its full text to `areas_archive/<document stem>.md` in the state directory, and never shorten that archive.
+- Before moving or shortening existing text, append its full text to `areas_archive/<document stem>.md` in the state directory, and never shorten that archive, and story notes still follow step 7 of PHASE 6.
 - The index and areas of `core_architecture.md` need Human approval like the single file, and without it return the text in `data.core_architecture_proposal` with `needs_human`.
 - Never split a document, remove the marker or join areas, because that is the Human's step in the split guide.
 - After writing, re-read the index and each changed area, confirm that the marker is the first line, that every listed area exists and that each header is valid, and say in the result that `masflow.py check` must run.

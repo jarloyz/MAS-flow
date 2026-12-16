@@ -19,6 +19,7 @@ D = {
     "D4b": ("In the maps", "Format section", "area-files.md", "create an area", "in the same run"),
     "D4c": ("In `core_architecture.md` propose", "area instead"),
     "D5": ("Before moving or shortening", "append its full text", "areas_archive/<document stem>.md", "never shorten that archive"),
+    "D5b": ("story notes still follow step 7 of PHASE 6",),
     "D6": ("areas of `core_architecture.md` need Human approval", "data.core_architecture_proposal", "`needs_human`"),
     "D7": ("Never split a document", "remove the marker", "join areas", "Human's step"),
     "D8": ("re-read the index", "marker is the first line", "listed area exists", "header is valid", "`masflow.py check` must run"),
@@ -44,7 +45,10 @@ def rendered_prompts() -> dict[str, str]:
     agents = masflow.resolve_agents(ws)
     values = masflow.placeholder_values(ws, agents)
     adapter = masflow.CLAUDE_AGENT_ADAPTER.format(shell="")
-    return {name: masflow.full_prompt(agent, values, adapter) for name, agent in agents.items() if not agent.is_orchestrator}
+    return {
+        name: masflow.full_prompt(agent, values, masflow.CLAUDE_ORCHESTRATOR_ADAPTER if agent.is_orchestrator else adapter)
+        for name, agent in agents.items()
+    }
 
 
 class AreaRulesTest(unittest.TestCase):
@@ -67,6 +71,7 @@ class AreaRulesTest(unittest.TestCase):
         prompts = rendered_prompts()
         for role in ROLES:
             self.assertIn(role, prompts)
+        self.assertIn(HEADING, prompts["orchestrator"])
         checked = 0
         for name, text in prompts.items():
             if HEADING not in text:
