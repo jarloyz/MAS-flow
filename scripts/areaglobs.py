@@ -51,6 +51,8 @@ def parse(entry: str, projects: Collection[str]) -> Glob:
         if char in _FORBIDDEN or unicodedata.category(char) in _BAD_CATEGORIES:
             raise GlobError("forbidden character in glob")
     segments = tuple(text.split("/"))
+    if segments[-1] == "**":
+        raise GlobError("glob ends in '**', which matches no file; use '**/*' to cover every file below")
     for segment in segments:
         if segment == "..":
             raise GlobError("'..' segment")
@@ -144,7 +146,7 @@ def _walk(start: Path, rest: tuple[str, ...], max_entries: int) -> Found:
             continue
         for name, is_dir, is_file in sorted(listing):
             if is_file:
-                if any(p == last and rest[p] != "**" and matches(rest[p], name) for p in positions):
+                if any(p == last and matches(rest[p], name) for p in positions):
                     return Found("matched", used)
             elif is_dir:
                 skipped = name in SKIPPED_DIRS

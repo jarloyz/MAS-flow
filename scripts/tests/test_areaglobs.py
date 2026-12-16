@@ -34,37 +34,36 @@ class AreaGlobsTest(unittest.TestCase):
         return areaglobs.search(self.root, areaglobs.parse(f"app:{text}", PROJECTS), limit)
 
     def test_bad_entries_are_refused(self) -> None:
-        cases = {
-            "no project prefix": "src/*.py",
-            "unknown project": "other:src/*.py",
-            "empty glob": "app:",
-            "absolute": "app:/etc/*",
-            "'..' segment": "app:a/../b",
-            "empty or '.' segment": "app:a//b",
-            "dot segment": "app:./a",
-            "trailing": "app:a/",
-            "starts with '-'": "app:-rf",
-            "starts with ':'": "app::x",
-            "forbidden character": "app:a[1].py",
-            "brace": "app:{a,b}",
-            "bang": "app:!a",
-            "backslash": "app:a\\b",
-            "quote": "app:'a'",
-            "control": "app:a\x00b",
-            "format": "app:a‮b",
-            "surrogate": "app:a\ud800b",
-            "'**' mixed": "app:a**/b",
-            "longer than 200": "app:" + "a" * 201,
-        }
-        reasons = set()
-        for label, entry in cases.items():
-            with self.subTest(label):
+        cases = [
+            ("src/*.py", "no project prefix"),
+            ("other:src/*.py", "unknown project prefix"),
+            ("app:", "empty glob"),
+            ("app:/etc/*", "absolute glob"),
+            ("app:a/../b", "'..' segment"),
+            ("app:a//b", "empty or '.' segment"),
+            ("app:./a", "empty or '.' segment"),
+            ("app:a/", "empty or '.' segment"),
+            ("app:-rf", "glob starts with '-'"),
+            ("app::x", "glob starts with ':'"),
+            ("app:a[1].py", "forbidden character"),
+            ("app:{a,b}", "forbidden character"),
+            ("app:!a", "forbidden character"),
+            ("app:a\\b", "forbidden character"),
+            ("app:'a'", "forbidden character"),
+            ("app:a\x00b", "forbidden character"),
+            ("app:a\u202eb", "forbidden character"),
+            ("app:a\ud800b", "forbidden character"),
+            ("app:a**/b", "'**' mixed into a segment"),
+            ("app:" + "a" * 201, "longer than 200 characters"),
+            ("app:src/**", "glob ends in '**', which matches no file; use '**/*'"),
+            ("app:**", "glob ends in '**', which matches no file; use '**/*'"),
+        ]
+        for entry, reason in cases:
+            with self.subTest(entry=entry):
                 with self.assertRaises(areaglobs.GlobError) as raised:
                     areaglobs.parse(entry, PROJECTS)
-                first = label.split()[0].strip("'")
-                self.assertIn(first if first in ("no", "unknown", "empty", "absolute", "longer") else "", str(raised.exception))
-                reasons.add(str(raised.exception))
-        self.assertGreaterEqual(len(reasons), 9)
+                self.assertIn(reason, str(raised.exception))
+        self.assertEqual(len({reason for _, reason in cases}), 12)
         glob = areaglobs.parse("lib:src/**/*.py", PROJECTS)
         self.assertEqual((glob.project, glob.segments, glob.text), ("lib", ("src", "**", "*.py"), "src/**/*.py"))
         self.assertEqual(areaglobs.parse("app:a:b", PROJECTS).text, "a:b")
@@ -82,7 +81,14 @@ class AreaGlobsTest(unittest.TestCase):
         self.assertEqual(self.find("*.py").outcome, "matched")
         self.assertEqual(self.find("a/b/C.py").outcome, "none")
         self.assertEqual(self.find("a/b").outcome, "none")
-        self.assertEqual(self.find("a/**").outcome, "none")
+        with self.assertRaises(areaglobs.GlobError):
+            areaglobs.parse("app:a/**", PROJECTS)
+        self.touch("a/direct.py")
+        self.touch("a/x/y/z/deep.py")
+        self.assertEqual(self.find("a/**/*").outcome, "matched")
+        self.assertEqual(self.find("a/**/direct.py").outcome, "matched")
+        self.assertEqual(self.find("a/**/deep.py").outcome, "matched")
+        self.assertEqual(self.find("a/**/*.js").outcome, "none")
 
     def test_literal_symlink_is_reported(self) -> None:
         os.symlink(self.outside, self.root / "dirlink")
@@ -105,6 +111,14 @@ class AreaGlobsTest(unittest.TestCase):
         self.assertEqual(self.find("*/f.py").outcome, "none")
         self.assertEqual(self.find("**/f.py").outcome, "none")
         self.assertEqual(self.find("*.py").outcome, "none")
+        self.touch("real/only_here.py")
+        os.symlink(self.root / "real", self.root / "inner")
+        # The file is reachable as real/only_here.py and as inner/only_here.py: only the real path may match.
+        self.assertEqual(self.find("in*/only_here.py").outcome, "none")
+        self.assertEqual(self.find("inner*/*.py").outcome, "none")
+        self.assertEqual(self.find("**/inner/only_here.py").outcome, "none")
+        self.assertEqual(self.find("re*/only_here.py").outcome, "matched")
+        self.assertEqual(self.find("inner/*.py").outcome, "symlink")
 
     def test_skipped_directories_need_a_literal_segment(self) -> None:
         for name in sorted(areaglobs.SKIPPED_DIRS):
