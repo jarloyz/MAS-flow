@@ -245,9 +245,14 @@ class RollbackTest(Base):
                 raise OSError(errno.EIO, "restore failed")
             return real_write(path, text, check=check)
 
-        with mock.patch.object(state, "write_atomic", write), \
-                mock.patch.object(areafiles, "inspect", side_effect=[{"problems": [], "warnings": []}, {"problems": [], "warnings": []},
-                                                                       {"problems": ["injected"], "warnings": []}]):
+        real_inspect = areafiles.inspect
+
+        def inspect_fails(state_dir, projects):
+            if (Path(state_dir) / "product_map.md").read_text(encoding="utf-8").startswith(areafiles.MARKER):
+                return {"problems": ["injected"], "warnings": []}
+            return real_inspect(state_dir, projects)
+
+        with mock.patch.object(state, "write_atomic", write), mock.patch.object(areafiles, "inspect", inspect_fails):
             result = self.run_apply()
         self.assertEqual(result["status"], "needs_human", result)
         self.assertTrue((self.dir / ARCHIVE).is_file())
@@ -271,6 +276,42 @@ class RollbackTest(Base):
         self.assertEqual(swapped.read_text(encoding="utf-8"), "someone else")
         self.assertTrue(any("one.md" in problem for problem in result["data"]["problems"]))
         self.assertEqual((self.dir / "product_map.md").read_text(encoding="utf-8"), DOC)
+
+    def test_rejects_and_restores_when_document_changes_before_index_write(self) -> None:
+        real_write = state.write_atomic
+        document = self.dir / "product_map.md"
+
+        def write(path, text, check=None):
+            other = self.dir / "other-writer.tmp"
+            other.write_text(DOC, encoding="utf-8")
+            os.replace(other, document)
+            return real_write(path, text, check=check)
+
+        before = self.tree()
+        with mock.patch.object(state, "write_atomic", write):
+            result = self.run_apply()
+        self.assertEqual(result["status"], "rejected", result)
+        self.assertIn("changed while the split was running", result["summary"])
+        self.assertEqual(self.tree(), before)
+
+    def test_rollback_needs_human_when_document_is_neither_original_nor_index(self) -> None:
+        real_inspect = areafiles.inspect
+        document = self.dir / "product_map.md"
+
+        def inspect_rewrites(state_dir, projects):
+            if document.read_text(encoding="utf-8").startswith(areafiles.MARKER):
+                document.write_text("someone else's text\n", encoding="utf-8")
+                return {"problems": ["injected"], "warnings": []}
+            return real_inspect(state_dir, projects)
+
+        with mock.patch.object(areafiles, "inspect", inspect_rewrites):
+            result = self.run_apply()
+        self.assertEqual(result["status"], "needs_human", result)
+        self.assertTrue(any("neither the original nor the index" in problem for problem in result["data"]["problems"]))
+        self.assertEqual(document.read_text(encoding="utf-8"), "someone else's text\n")
+        self.assertEqual((self.dir / ARCHIVE).read_text(encoding="utf-8"), DOC)
+        self.assertTrue((self.dir / "areas/product_map/one.md").is_file())
+        self.assertTrue((self.dir / "areas/product_map/two.md").is_file())
 
     def test_interrupt_rolls_back_and_reraises(self) -> None:
         real = mapsplitapply._create_file
