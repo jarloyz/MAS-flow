@@ -11,8 +11,9 @@ import releaseconfig
 
 ROOT = Path(__file__).resolve().parents[2]
 # sha256 of json.dumps(template, sort_keys=True) with projects[0]["release"] removed, computed from the
-# template before the release block was added.
-TEMPLATE_WITHOUT_RELEASE_SHA256 = "d830876ce00d11f6f6ae3a8bb32fc58997cdf3b0d5f0e90d0ef9d10c32942f81"
+# template before the release block was added. The digest also includes the METHOD-MAP-SPLIT deny entries
+# for the areas_archive/*.original-*.md copies.
+TEMPLATE_WITHOUT_RELEASE_SHA256 = "13c5013b41cef6cc384211fca28f648dcf7d4aaac8c35c5db77b0eaf005d4fd0"
 
 NEEDLES = (
     "`masflow.py release status [--json]` — built.",
@@ -44,6 +45,16 @@ class ReleaseDocsTest(unittest.TestCase):
         del template["projects"][0]["release"]
         digest = hashlib.sha256(json.dumps(template, sort_keys=True).encode()).hexdigest()
         self.assertEqual(digest, TEMPLATE_WITHOUT_RELEASE_SHA256)
+
+    def test_template_denies_archive_original_writes(self):
+        permissions = _template()["claude_code"]["permissions"]
+        for entry in (
+            "Edit(/{workspace}/.masflow/areas_archive/*.original-*.md)",
+            "Write(/{workspace}/.masflow/areas_archive/*.original-*.md)",
+        ):
+            with self.subTest(entry=entry):
+                self.assertEqual(permissions["deny"].count(entry), 1)
+        self.assertEqual([e for e in permissions["allow"] if "areas_archive" in e], [])
 
     def test_docs_describe_command_and_verdicts(self):
         text = (ROOT / "docs" / "releases.md").read_text(encoding="utf-8")
