@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- METHOD-RELEASE-1: `masflow.py release status [--json]` reports each project's release commit (states, pace per track, late cards, verdict `arrives` / `at risk` / `does not arrive: drop <IDs>`); new optional per-project `release` config block, validated by `masflow.py check`; design in `docs/releases.md`.
+
 ## 0.9.0
 
 EPIC-EVIDENCE: MAS-Flow decisions follow evidence (see `docs/evidence.md`).
