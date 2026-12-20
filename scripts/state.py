@@ -178,16 +178,21 @@ class UnsafeFileError(OSError):
     """A state file (lock, temporary) is a link, a directory, a FIFO or otherwise not what the writer may touch."""
 
 
+class LockBusy(UnsafeFileError):
+    """The state lock is held by another process and the caller asked not to wait."""
+
+
 _SAFE_OPEN = os.O_CLOEXEC | os.O_NOCTTY
 _REFUSED_ERRNOS = (errno.ELOOP, errno.EISDIR, errno.ENXIO)
 
 
 @contextlib.contextmanager
-def locked(state_dir: Path) -> Iterator[tuple[int, int]]:
+def locked(state_dir: Path, *, blocking: bool = True) -> Iterator[tuple[int, int]]:
     """Serialize read-modify-write of the handoff: results of parallel gates are logged at the same time.
 
     The lock file is opened without following links and never truncated; a link, a directory, a FIFO, a file with
     content or a hard-linked file raises UnsafeFileError. Yields the `(st_dev, st_ino)` of the lock descriptor.
+    With `blocking=False` a lock held elsewhere raises LockBusy at once, after the descriptor is closed.
     """
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_dir / ".lock"
@@ -202,7 +207,10 @@ def locked(state_dir: Path) -> Iterator[tuple[int, int]]:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != 0:
             raise UnsafeFileError(f"{path} is not an empty, unlinked regular file")
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LockBusy(f"{path} is locked by another process") from exc
         try:
             yield (info.st_dev, info.st_ino)
         finally:
