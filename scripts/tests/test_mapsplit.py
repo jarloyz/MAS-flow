@@ -151,6 +151,8 @@ class PlanTest(Base):
             "area: ok\ncovers: [p:a]\nsections: \n": "sections: empty",
             "area: ok\nsections: 1\n": "covers: missing",
             "area: ok\ncovers: [p:a]\n": "sections: missing",
+            "area: ok\ncovers: [p:a]\nsections: \u00b2-\u00b3\n": "sections: item 1",
+            "area: ok\ncovers: [p:a]\nsections: \u0661\n": "sections: item 1",
             "weird: 1\n": "unknown key 'weird'",
             "no colon here\n": "not a 'key: value' line",
             "area: a\narea: a\n": "area: name repeated",
@@ -166,6 +168,10 @@ class PlanTest(Base):
         self.assertEqual([p for p in problems if "more than 64 areas" in p], ["line 197: area: more than 64 areas"])
         self.assertIn("sha256: not 64 lowercase hex digits", " ".join(self.parse_problems(good.replace(sha(DOC), "xyz"))))
         self.assertIn("level: not one of", " ".join(self.parse_problems(good.replace("level: 2", "level: 7"))))
+        for odd in ("\u00b2", "\u0662"):
+            odd_problems = self.parse_problems(good.replace("level: 2", f"level: {odd}"))
+            self.assertEqual([p for p in odd_problems if "level:" in p], [p for p in odd_problems if "level: not one of" in p])
+            self.assertTrue(any("level: not one of" in p for p in odd_problems), odd_problems)
         self.assertIn("document: not one of", " ".join(self.parse_problems(good.replace("product_map.md", "other.md"))))
         self.assertIn("area: no area block", " ".join(self.parse_problems(plan_text(DOC, ""))))
         self.assertTrue(any("must come before" in p for p in self.parse_problems(good.replace("level: 2\n", "") + "level: 2\n")))

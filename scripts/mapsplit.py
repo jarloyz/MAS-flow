@@ -418,7 +418,7 @@ def _parse(raw: bytes, projects: Collection[str]) -> tuple[Plan | None, _Problem
         if block["ranges"] is None:
             problems.add(f"line {block['line']}: sections: missing")
         areas.append(PlanArea(block["name"], block["text"], block["covers"] or (), block["ranges"] or (), block["line"], block["sections_line"]))
-    return Plan(document, sha, int(level) if level.isdigit() else 0, tuple(areas), where), problems
+    return Plan(document, sha, int(level) if level in tuple(map(str, LEVELS)) else 0, tuple(areas), where), problems
 
 
 def parse_plan(raw: bytes, projects: Collection[str]) -> Plan:
