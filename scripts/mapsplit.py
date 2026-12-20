@@ -157,7 +157,7 @@ def read_document(state_dir: Path, name: str) -> tuple[bytes, tuple[int, int]]:
     except UnicodeDecodeError:
         raise MapSplitError([f"{name}: not valid UTF-8"]) from None
     if not text.endswith("\n"):
-        raise MapSplitError([f"{name}: no newline at the end of the last line"])
+        raise MapSplitError([f"{name}: no newline at the end of the last line; append one and run the draft again"])
     if areafiles.outside_fences(text)[1]:
         raise MapSplitError([f"{name}: a code fence is never closed"])
     reason = areafiles.unsplit_reason(text)
@@ -173,7 +173,7 @@ def outline(raw: bytes, name: str, level: int | None = None) -> Outline:
     except UnicodeDecodeError:
         raise MapSplitError([f"{name}: not valid UTF-8"]) from None
     if not text.endswith("\n"):
-        raise MapSplitError([f"{name}: no newline at the end of the last line"])
+        raise MapSplitError([f"{name}: no newline at the end of the last line; append one and run the draft again"])
     lines = text.split("\n")[:-1]
     headings: list[tuple[int, int, str]] = []
     for number, line in areafiles.outside_fences(text)[0]:

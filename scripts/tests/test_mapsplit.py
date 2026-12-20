@@ -322,7 +322,7 @@ class LayoutTest(Base):
         refused("No such file")
         for label, content, reason in (
             ("empty", b"", "empty"),
-            ("no newline", b"## A\nx", "no newline"),
+            ("no newline", b"## A\nx", "no newline at the end of the last line; append one and run the draft again"),
             ("utf8", b"## A\n\xff\n", "not valid UTF-8"),
             ("fence", b"## A\n```\nx\n", "never closed"),
             ("index", f"{areafiles.MARKER}\n{areafiles.FIRST_TEXT_LINE}\n- area: areas/product_map/a.md\n".encode(), "it is an index"),

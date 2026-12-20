@@ -227,7 +227,9 @@ class AreaDocsTest(unittest.TestCase):
                    "otherwise remove only the files under areas/<document stem>/, never the archive, then rerun on a later date "
                    "or after moving the archive aside.",
                    "it removes only the files it created, restores the document, and keeps the archive when the restore cannot be proven",
-                   "`--apply` refuses and points to the Split steps below")
+                   "`--apply` refuses and points to the Split steps below",
+                   'The document must end with a newline: if the command says "no newline at the end of the last line", '
+                   "append one and run the draft again, because the sha256 changes.")
         for needle in needles:
             self.assertEqual(body.count(needle), 1, needle)
         self.assertNotIn("```", body)
