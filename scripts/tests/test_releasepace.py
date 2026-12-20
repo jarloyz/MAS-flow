@@ -49,9 +49,9 @@ class PaceTest(unittest.TestCase):
     def test_track_joined_from_story_events(self):
         start = NOW - timedelta(days=3)
         events = [ev(start, "A", "standard"), ev(start + timedelta(hours=1), "A", "full"),
-                  {**ev(start + timedelta(hours=2), "A", "fast"), "plan": "P"},
-                  ev(start + timedelta(hours=3), "A", 5), ev(start + timedelta(hours=4), "A", "x" * 33),
-                  ev(start + timedelta(hours=5), "A", "full", "masflow", "archive_story")]
+                  ev(start + timedelta(hours=2), "A", 5), ev(start + timedelta(hours=3), "A", "x" * 33),
+                  {**ev(start + timedelta(hours=4), "A", "fast"), "plan": "P"},
+                  ev(start + timedelta(hours=5), "A", None, "masflow", "archive_story")]
         self.assertEqual(list(rp.pace(events, NOW)), ["full"])
 
     def test_normal_track(self):
@@ -88,6 +88,10 @@ class LateTest(unittest.TestCase):
     def test_track_without_closed_story_has_no_pace_and_is_never_late(self):
         starts = {"A": NOW - timedelta(days=90)}
         self.assertEqual(rp.late([("A", "fast"), ("A", rp.NO_TRACK)], starts, PACES, NOW), [])
+
+    def test_unhashable_track_is_not_late_and_does_not_raise(self):
+        starts = {"A": NOW - timedelta(days=90)}
+        self.assertEqual(rp.late([("A", ["full"])], starts, PACES, NOW), [])
 
     def test_start_after_now_is_never_late(self):
         self.assertEqual(rp.late([("A", "full")], {"A": NOW + timedelta(days=1)}, PACES, NOW), [])
@@ -136,6 +140,12 @@ class ForecastTest(unittest.TestCase):
     def test_all_done_arrives_with_zero_throughput(self):
         self.assertEqual(rp.pace([], NOW), {})
         self.assertEqual(rp.forecast([card("A", "done")], {}, 0, []), {"verdict": "arrives", "drop": []})
+
+    def test_non_int_closed_counts_as_zero(self):
+        cards = [card("N", "not_started")]
+        for bad in (float("nan"), True, 2.5, "3"):
+            result = rp.forecast(cards, {"full": {"closed": bad}}, 28, [])
+            self.assertEqual(result, {"verdict": "does not arrive", "drop": ["N"]})
 
     def test_hostile_values_fail_closed(self):
         huge = 10 ** 400

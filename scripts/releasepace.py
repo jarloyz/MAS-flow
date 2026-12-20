@@ -33,6 +33,7 @@ def median(values: list[float]) -> float | None:
 
 
 def _windows(events: object) -> list[dict]:
+    # Accepted fail-soft: any error inside story_windows yields [] (no pace, verdict at risk).
     try:
         return list(story_windows(events if isinstance(events, list) else []))
     except (OverflowError, ValueError, TypeError, AttributeError):
@@ -97,7 +98,7 @@ def late(in_progress: list[tuple[str, str]], starts: dict, paces: dict, now: dat
     """Card ids in input order whose age exceeds twice the median lead of their track."""
     result: list[str] = []
     for card_id, track in in_progress:
-        entry = paces.get(track)
+        entry = paces.get(track) if isinstance(track, str) else None
         start = starts.get(card_id) if isinstance(card_id, str) else None
         if not isinstance(entry, dict) or start is None:
             continue
@@ -134,6 +135,8 @@ def forecast(cards: list[dict], paces: dict, days_left: int, late_ids: list[str]
     for track, entry in paces.items():
         mine = [row for row in pending if row[3] == track]
         closed = entry.get("closed", 0) if isinstance(entry, dict) else 0
+        if not isinstance(closed, int) or isinstance(closed, bool):
+            closed = 0
         capacity = (closed * days_left) // WINDOW_DAYS
         excess = max(len(mine) - capacity, 0)
         if excess:
