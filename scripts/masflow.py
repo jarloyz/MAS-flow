@@ -860,6 +860,11 @@ def cmd_check(ws: Workspace) -> None:
         for skill in skills:
             if not (ws.root / ".claude" / "skills" / str(skill) / "SKILL.md").exists():
                 problems.append(f"config.claude_code.agent_skills.{name}: skill '{skill}' is not installed (.claude/skills/{skill}/SKILL.md)")
+    try:
+        import releaseconfig
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        releaseconfig = None
+        problems.append(f"config.release: cannot be validated, releaseconfig import failed: {escape_ascii(exc)}")
     for project in ws.config.get("projects", []):
         if not ws.project_path(project).is_dir():
             problems.append(f"project {project.get('name')}: path {ws.project_path(project)} does not exist")
@@ -867,6 +872,8 @@ def cmd_check(ws: Workspace) -> None:
             problems.append(f"project {project.get('name')}: no tests.full command")
         problems += related_tests.validate_groups(project, ws.project_path(project))
         problems += runs.config_problems(project)
+        if releaseconfig is not None:
+            problems += releaseconfig.problems(project)
         for entry in project.get("slice_checks", []):
             command = entry if isinstance(entry, str) else (entry or {}).get("run", "") if isinstance(entry, dict) else ""
             if "{files}" not in command:
