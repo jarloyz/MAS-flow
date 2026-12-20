@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import mapsplitapply  # noqa: E402
 import masflow  # noqa: E402
 
 DOCS = masflow.MASFLOW_DIR / "docs"
@@ -215,6 +216,37 @@ class AreaDocsTest(unittest.TestCase):
         self.assertLessEqual({"sync", "check"}, commands)
         parser_commands = set(re.findall(r'add_parser\("([a-z-]+)"', Path(masflow.__file__).read_text(encoding="utf-8")))
         self.assertLessEqual(commands, parser_commands)
+
+    def test_guide_describes_map_split(self) -> None:
+        body = section(self.guide, "Split command")
+        needles = ("`masflow.py map-split <document>`", "`masflow.py map-split <document> --plan <file>`",
+                   "`masflow.py map-split <document> --plan <file> --apply`", "areas_archive/<document stem>.original-<date>.md",
+                   "create-only", "never cut", "no more than 64 areas", "with no story in progress",
+                   "`--apply` is run by the Human, or by the orchestrator on the Human's order, never by another agent.",
+                   "After a killed --apply: if the document now starts with the index marker the split finished, run masflow.py check; "
+                   "otherwise remove only the files under areas/<document stem>/, never the archive, then rerun on a later date "
+                   "or after moving the archive aside.",
+                   "it removes only the files it created, restores the document, and keeps the archive when the restore cannot be proven",
+                   "`--apply` refuses and points to the Split steps below")
+        for needle in needles:
+            self.assertEqual(body.count(needle), 1, needle)
+        self.assertNotIn("```", body)
+
+    def test_core_refusal_points_to_the_guide(self) -> None:
+        self.assertIn("docs/area-files.md", mapsplitapply.MANUAL_STEPS)
+        self.assertIn("Split steps", mapsplitapply.MANUAL_STEPS)
+        self.assertEqual(self.guide.count("## Split steps\n"), 1)
+
+    def test_split_command_section_order(self) -> None:
+        at = self.guide.index("## Split command\n")
+        self.assertGreater(at, self.guide.index("## Format\n"))
+        self.assertLess(at, self.guide.index("## Split steps\n"))
+
+    def test_changelog_names_map_split(self) -> None:
+        text = (masflow.MASFLOW_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
+        unreleased = text[text.index("## Unreleased"):text.index("\n## 0.9.0")]
+        self.assertIn("METHOD-MAP-SPLIT", unreleased)
+        self.assertIn("masflow.py map-split", unreleased)
 
 
 if __name__ == "__main__":
