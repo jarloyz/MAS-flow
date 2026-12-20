@@ -786,12 +786,16 @@ def empty_area_report() -> dict:
     return {"indexes": [], "areas": [], "problems": [], "warnings": [], "texts": {}}
 
 
+def area_projects(ws: Workspace) -> dict[str, Path]:
+    """The named projects of this workspace and their paths."""
+    return {p["name"]: ws.project_path(p) for p in ws.config.get("projects", [])
+            if isinstance(p, dict) and isinstance(p.get("name"), str)}
+
+
 def area_report(ws: Workspace) -> dict:
     """The report of `areafiles.inspect` for this workspace; raises when the module cannot be imported or fails."""
     import areafiles
-    projects = {p["name"]: ws.project_path(p) for p in ws.config.get("projects", [])
-                if isinstance(p, dict) and isinstance(p.get("name"), str)}
-    return areafiles.inspect(ws.state_dir, projects)
+    return areafiles.inspect(ws.state_dir, area_projects(ws))
 
 
 def area_gate(ws: Workspace, mode: str, story: str) -> None:
@@ -980,6 +984,40 @@ def cmd_lessons_rotate(ws: Workspace, args: argparse.Namespace) -> None:
     import lessonsrotate
     result = lessonsrotate.rotate(ws.state_dir, apply=args.apply)
     emit(result, ascii_only=True)
+
+
+def cmd_map_split(ws: Workspace, args: argparse.Namespace) -> None:
+    """Draft, dry run or apply the split of one state document; the draft and the dry run write nothing."""
+    def refuse(status: str, summary: str, problems: list[str]) -> None:
+        emit(gitops.envelope(status, escape_ascii(summary), {"problems": [escape_ascii(p, 400) for p in problems]}), ascii_only=True)
+
+    if args.apply and args.plan is None:
+        refuse("rejected", "map-split refused: --apply needs --plan", ["--apply needs --plan"])
+    if args.level is not None and args.plan is not None:
+        refuse("rejected", "map-split refused: --level cannot be used with --plan", ["--level cannot be used with --plan"])
+    try:
+        import mapsplit
+    except Exception as exc:  # noqa: BLE001 - only this command is affected
+        refuse("error", "map-split failed: module mapsplit cannot be imported", [f"mapsplit: {escape_ascii(exc)}"])
+    try:
+        budgets = mapsplit.split_budgets(ws.config)
+    except mapsplit.MapSplitError as exc:
+        refuse("error", "map-split failed: state_budgets is invalid", exc.problems)
+    if args.plan is None:
+        try:
+            raw, _identity = mapsplit.read_document(ws.state_dir, args.document)
+            text = mapsplit.draft(mapsplit.outline(raw, args.document, args.level), budgets)
+        except mapsplit.MapSplitError as exc:
+            refuse("rejected", f"map-split refused: {len(exc.problems)} problem(s)", exc.problems)
+        print(text, end="")
+        return
+    if not args.apply:
+        emit(mapsplit.dry_run(ws.state_dir, args.document, args.plan, area_projects(ws), ws.config), ascii_only=True)
+    try:
+        import mapsplitapply
+    except Exception as exc:  # noqa: BLE001 - only this command is affected
+        refuse("error", "map-split failed: module mapsplitapply cannot be imported", [f"mapsplitapply: {escape_ascii(exc)}"])
+    emit(mapsplitapply.apply(ws.state_dir, args.document, args.plan, area_projects(ws), ws.config), ascii_only=True)
 
 
 def cmd_related_tests(ws: Workspace, args: argparse.Namespace) -> None:
@@ -2013,6 +2051,11 @@ def main() -> None:
     intake_parser.add_argument("--approve", metavar="DIGEST", help="with --apply: write the plan after Human confirmation")
     sub.add_parser("lessons-rotate", help="move Escapes and Log entries of lessons.md to lessons_archive.md (dry run unless --apply)",
                    allow_abbrev=False).add_argument("--apply", action="store_true", help="write the rotation (default: dry run)")
+    split_parser = sub.add_parser("map-split", help="split a state document into area files: draft a plan, dry run it, or apply it", allow_abbrev=False)
+    split_parser.add_argument("document", choices=("core_architecture.md", "product_map.md", "repository_map.md", "functional_map.md"))
+    split_parser.add_argument("--plan", type=Path, metavar="PATH", help="plan file: dry run it (default: print a draft plan)")
+    split_parser.add_argument("--apply", action="store_true", help="with --plan: write the split")
+    split_parser.add_argument("--level", type=int, choices=(2, 3, 4), help="heading level of the sections (draft only)")
     sub.add_parser("proposal", help="store a classifier proposal piped on stdin as .masflow/classify-proposal.json")
     sub.add_parser("context", help="read-only: which state files to read for the changed files", allow_abbrev=False).add_argument(
         "--files", nargs="*", action="extend", default=[], metavar="FILE", help="changed files; repeat the option to add more")
@@ -2037,7 +2080,7 @@ def main() -> None:
                  "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal,
                  "plan-check": cmd_plan_check, "plan-promote": cmd_plan_promote, "board": cmd_board,
                  "intake": cmd_intake, "proposal": cmd_proposal, "context": cmd_context,
-                 "lessons-rotate": cmd_lessons_rotate, "release": cmd_release}
+                 "lessons-rotate": cmd_lessons_rotate, "release": cmd_release, "map-split": cmd_map_split}
     try:
         if args.command in with_args:
             with_args[args.command](ws, args)

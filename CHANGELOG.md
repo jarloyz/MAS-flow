@@ -3,6 +3,7 @@
 ## Unreleased
 
 - METHOD-RELEASE-1: `masflow.py release status [--json]` reports each project's release commit (states, pace per track, late cards, verdict `arrives` / `at risk` / `does not arrive: drop <IDs>`); new optional per-project `release` config block, validated by `masflow.py check`; design in `docs/releases.md`.
+- METHOD-MAP-SPLIT: `masflow.py map-split <document> [--level N] [--plan FILE] [--apply]` prints a draft plan, dry-runs a plan and applies it archive-first for the product, functional and repository maps; the template denies agent edits of `areas_archive/*.original-*.md`; existing workspaces get the two deny entries only when the Human adds them to their own `masflow.config.json`.
 
 ## 0.9.0
 

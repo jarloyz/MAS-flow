@@ -391,10 +391,12 @@ class ProtocolConsistencyTest(unittest.TestCase):
             "Write(/{workspace}/.masflow/classify-proposal.json)",
             "Edit(/{workspace}/.masflow/lessons_archive.md)",
             "Write(/{workspace}/.masflow/lessons_archive.md)",
+            "Edit(/{workspace}/.masflow/areas_archive/*.original-*.md)",
+            "Write(/{workspace}/.masflow/areas_archive/*.original-*.md)",
         ]
         config = json.loads((masflow.TEMPLATES_DIR / masflow.CONFIG_NAME).read_text(encoding="utf-8"))
         self.assertEqual(len(allow), 21)
-        self.assertEqual(len(deny), 27)
+        self.assertEqual(len(deny), 29)
         self.assertEqual(config["claude_code"]["permissions"]["allow"], allow)
         self.assertEqual(config["claude_code"]["permissions"]["deny"], deny)
         self.assertEqual(config["command_guard"], {"blocked": [], "hint": ""})

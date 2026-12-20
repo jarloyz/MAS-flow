@@ -128,7 +128,9 @@
         "Edit(/{workspace}/.masflow/classify-proposal.json)",
         "Write(/{workspace}/.masflow/classify-proposal.json)",
         "Edit(/{workspace}/.masflow/lessons_archive.md)",
-        "Write(/{workspace}/.masflow/lessons_archive.md)"
+        "Write(/{workspace}/.masflow/lessons_archive.md)",
+        "Edit(/{workspace}/.masflow/areas_archive/*.original-*.md)",
+        "Write(/{workspace}/.masflow/areas_archive/*.original-*.md)"
       ]
     }
   }

@@ -20,6 +20,7 @@ MAX_AREAS = 64
 MAX_GLOBS = 32
 TOTAL_ENTRIES = 500_000
 MAX_LISTED = 50
+FIRST_TEXT_LINE = "This document is split: read the areas your agent rules select, or every area listed below if they select none."
 _SHOWN = 200
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _MARKERISH = re.compile(r"(?:\ufeff)? {0,3}<!--[ ]*masflow:index", re.IGNORECASE)
@@ -79,6 +80,10 @@ def _load(path: Path) -> _Doc:
         raw.decode("utf-8")
     except UnicodeDecodeError:
         doc.utf8 = False
+    return _analyse(doc)
+
+
+def _analyse(doc: _Doc) -> _Doc:
     doc.outside, doc.fence_at = _scan(doc.text)
     doc.unclosed = doc.fence_at > 0
     doc.first_ok = bool(doc.outside) and doc.outside[0] == (1, MARKER)
@@ -441,16 +446,37 @@ def read_unsplit(state_dir: Path, name: str) -> Unsplit:
         return Unsplit("absent", 0, "")
     if doc.state == "unreadable":
         return Unsplit("refused", 0, _clip(_unreadable_reason(path, doc.reason)))
+    reason = _unsplit_reason(doc)
+    return Unsplit("refused" if reason else "ok", doc.size, reason)
+
+
+def _unsplit_reason(doc: _Doc) -> str:
+    """"" when the document has no area line outside code fences, else why it cannot be treated as unsplit."""
     if doc.size > INDEX_CAP:
-        return Unsplit("refused", doc.size, f"over the read cap of {INDEX_CAP} bytes, so area lines cannot be ruled out")
+        return f"over the read cap of {INDEX_CAP} bytes, so area lines cannot be ruled out"
     if doc.first_ok:
-        return Unsplit("refused", doc.size, "it is an index: its first line is the exact marker")
+        return "it is an index: its first line is the exact marker"
     if doc.bad:
-        return Unsplit("refused", doc.size, "it has a malformed or misplaced index marker")
+        return "it has a malformed or misplaced index marker"
     if any(_AREA_LINE.match(line) for _, line in doc.outside):
-        return Unsplit("refused", doc.size, "it has area lines but no index marker on its first line")
+        return "it has area lines but no index marker on its first line"
     if doc.unclosed:
         after = doc.text.split("\n")[doc.fence_at:]
         if any(_AREA_LINE.match(line) for line in after):
-            return Unsplit("refused", doc.size, "a code fence is never closed and area lines follow it")
-    return Unsplit("ok", doc.size, "")
+            return "a code fence is never closed and area lines follow it"
+    return ""
+
+
+def unsplit_reason(text: str) -> str:
+    """The `read_unsplit` verdict for a document already read: "" when it is unsplit, else the reason."""
+    return _unsplit_reason(_analyse(_Doc("ok", size=len(text.encode("utf-8")), text=text)))
+
+
+outside_fences = _scan
+parse_area_line = _parse_area_line
+parse_header = _parse_header
+
+
+def valid_area_name(name: str) -> bool:
+    """True when `name` is a whole area name, `[a-z0-9][a-z0-9_-]{0,63}`."""
+    return isinstance(name, str) and _NAME.fullmatch(name) is not None

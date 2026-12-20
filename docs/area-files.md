@@ -1,6 +1,6 @@
 # Area files: splitting a state document by hand
 
-A state document (`core_architecture.md`, `product_map.md`, `functional_map.md`, `repository_map.md`) can be split into an **index** and several **area files**. The Human does the split with the steps below; no command does it.
+A state document (`core_architecture.md`, `product_map.md`, `functional_map.md`, `repository_map.md`) can be split into an **index** and several **area files**. The three maps (`product_map.md`, `functional_map.md`, `repository_map.md`) are split with `masflow.py map-split`; `core_architecture.md` keeps the manual steps below.
 
 ## When to split
 
@@ -44,6 +44,20 @@ covers: [app:src/**/*]
 
 CAP-CORE-01 ... the entries of this area.
 ```
+
+## Split command
+
+- **Who runs it:** `--apply` is run by the Human, or by the orchestrator on the Human's order, never by another agent. It runs with no story in progress (apply refuses otherwise: the handoff front matter must be story null and status idle).
+- **Draft:** `masflow.py map-split <document>`, with an optional `--level 2|3|4` (default: the shallowest level with two or more headings). It prints the sections with line and bytes, the default areas and the sha256 of the document, and writes nothing.
+- **Plan format:** the header line `masflow-map-split v1`, then `document:`, `sha256:` and `level:`, then one block per area with `area:`, `covers:` and `sections:`. Sections are listed as numbers or ranges, and `#` lines are comments. A draft has `covers: []` and it must be filled before the plan is used. Reasons never print plan values.
+- **Dry run:** `masflow.py map-split <document> --plan <file>` checks the area names, the covers with the rules of the Covers bullet above, no more than 64 areas, the sha256, that every line lands once, and the sizes against `state_budgets.index` and `state_budgets.area`. A section over the area budget is reported, never cut. It writes nothing.
+- **Apply:** `masflow.py map-split <document> --plan <file> --apply` writes the archive `areas_archive/<document stem>.original-<date>.md` first, create-only and compared byte for byte, then the area files without overwriting anything, then the index, atomically under the state lock. Agents cannot edit the archive copy.
+- **Refusals:** a story in progress, an existing archive or area file, a held lock, a changed document (sha256 mismatch) and a document that is already an index. If another writer changes the document during the apply, the result is `needs_human` and the area files, the archive and the changed document stay in place.
+- **Final newline:** The document must end with a newline: if the command says "no newline at the end of the last line", append one and run the draft again, because the sha256 changes.
+- **Rollback:** it removes only the files it created, restores the document, and keeps the archive when the restore cannot be proven.
+- **Recovery:** After a killed --apply: if the document now starts with the index marker the split finished, run masflow.py check; otherwise remove only the files under areas/<document stem>/, never the archive, then rerun on a later date or after moving the archive aside.
+- **core_architecture.md:** `--apply` refuses and points to the Split steps below; the draft and the dry run still work.
+- **After it:** run `masflow.py check`.
 
 ## Split steps
 

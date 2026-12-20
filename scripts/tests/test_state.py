@@ -138,6 +138,34 @@ class LockedTest(SafePrimitivesCase):
             pass
         self.assertEqual((self.dir / ".lock").read_bytes(), b"")
 
+    def test_locked_non_blocking_refuses_a_held_lock(self):
+        with state.locked(self.dir):
+            other = os.open(self.dir / ".lock", os.O_RDWR)
+            self.addCleanup(os.close, other)
+            with self.assertRaises(state.LockBusy):
+                with state.locked(self.dir, blocking=False):
+                    self.fail("lock must not be taken")
+        self.assertTrue(issubclass(state.LockBusy, state.UnsafeFileError))
+
+    def test_locked_non_blocking_takes_a_free_lock(self):
+        with state.locked(self.dir, blocking=False) as identity:
+            info = (self.dir / ".lock").stat()
+            self.assertEqual(identity, (info.st_dev, info.st_ino))
+        with state.locked(self.dir, blocking=False):
+            pass
+
+    def test_locked_busy_closes_its_descriptor(self):
+        def open_count():
+            return len(os.listdir("/proc/self/fd"))
+
+        with state.locked(self.dir):
+            before = open_count()
+            for _ in range(3):
+                with self.assertRaises(state.LockBusy):
+                    with state.locked(self.dir, blocking=False):
+                        self.fail("lock must not be taken")
+            self.assertEqual(open_count(), before)
+
 
 class WriteAtomicTest(SafePrimitivesCase):
     def setUp(self):
