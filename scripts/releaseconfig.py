@@ -73,7 +73,11 @@ def _key_reason(key: str, value: object) -> str | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return "must be a number"
-    if not math.isfinite(value) or value <= 0:
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite or value <= 0:
         return "must be a finite number greater than 0"
     return None
 
