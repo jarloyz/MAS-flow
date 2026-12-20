@@ -42,7 +42,7 @@ import shlex
 import stat
 import sys
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -860,6 +860,11 @@ def cmd_check(ws: Workspace) -> None:
         for skill in skills:
             if not (ws.root / ".claude" / "skills" / str(skill) / "SKILL.md").exists():
                 problems.append(f"config.claude_code.agent_skills.{name}: skill '{skill}' is not installed (.claude/skills/{skill}/SKILL.md)")
+    try:
+        import releaseconfig
+    except Exception as exc:  # noqa: BLE001 - a broken module is one problem line, not a traceback
+        releaseconfig = None
+        problems.append(f"config.release: cannot be validated, releaseconfig import failed: {escape_ascii(exc)}")
     for project in ws.config.get("projects", []):
         if not ws.project_path(project).is_dir():
             problems.append(f"project {project.get('name')}: path {ws.project_path(project)} does not exist")
@@ -867,6 +872,8 @@ def cmd_check(ws: Workspace) -> None:
             problems.append(f"project {project.get('name')}: no tests.full command")
         problems += related_tests.validate_groups(project, ws.project_path(project))
         problems += runs.config_problems(project)
+        if releaseconfig is not None:
+            problems += releaseconfig.problems(project)
         for entry in project.get("slice_checks", []):
             command = entry if isinstance(entry, str) else (entry or {}).get("run", "") if isinstance(entry, dict) else ""
             if "{files}" not in command:
@@ -1880,6 +1887,27 @@ def cmd_context(ws: Workspace, args: argparse.Namespace) -> None:
     emit(result, ascii_only=True)
 
 
+def cmd_release(ws: Workspace, args: argparse.Namespace) -> None:
+    """Read-only: release status per project; writes nothing, takes no lock and records no event."""
+    try:
+        import releasestatus
+        projects = ws.config.get("projects", [])
+        now = datetime.now(timezone.utc)
+        result = releasestatus.run(ws.state_dir, projects, today=date.today(), now=now)
+        text = None if args.json else releasestatus.render_text(result)
+    except Exception as exc:  # noqa: BLE001 - fail closed: any failure is reported for `release` only
+        message = f"release status failed: {escape_ascii(exc)}"
+        result = gitops.envelope("error", message, {"error": escape_ascii(exc)}, message)
+        text = None if args.json else f"error: {escape_ascii(exc)}"
+    if args.json:
+        emit(result, ascii_only=True)
+        return
+    print(text)
+    status = result.get("status")
+    if status != "success":
+        sys.exit(EXIT_CODES.get(status, 1))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MAS-Flow CLI", allow_abbrev=False)
     parser.add_argument("--workspace", help="workspace root (defaults to the nearest directory with masflow.config.json)")
@@ -1988,6 +2016,10 @@ def main() -> None:
     sub.add_parser("proposal", help="store a classifier proposal piped on stdin as .masflow/classify-proposal.json")
     sub.add_parser("context", help="read-only: which state files to read for the changed files", allow_abbrev=False).add_argument(
         "--files", nargs="*", action="extend", default=[], metavar="FILE", help="changed files; repeat the option to add more")
+    release_parser = sub.add_parser("release", help="read-only release commands", allow_abbrev=False)
+    release_sub = release_parser.add_subparsers(dest="release_command", required=True)
+    release_sub.add_parser("status", help="read-only: release goal, days left, progress and pace verdict",
+                           allow_abbrev=False).add_argument("--json", action="store_true", help="print the result envelope as JSON")
     try:
         _load_boardcli().register(sub)
     except Exception:  # noqa: BLE001 - `board` stays unregistered; every other command still runs
@@ -2005,7 +2037,7 @@ def main() -> None:
                  "panel": cmd_panel, "plan-base": cmd_plan_base, "plan-seal": cmd_plan_seal,
                  "plan-check": cmd_plan_check, "plan-promote": cmd_plan_promote, "board": cmd_board,
                  "intake": cmd_intake, "proposal": cmd_proposal, "context": cmd_context,
-                 "lessons-rotate": cmd_lessons_rotate}
+                 "lessons-rotate": cmd_lessons_rotate, "release": cmd_release}
     try:
         if args.command in with_args:
             with_args[args.command](ws, args)

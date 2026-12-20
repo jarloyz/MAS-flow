@@ -57,7 +57,14 @@
       },
       "checks": [],
       "slice_checks": [],
-      "acceptance": []
+      "acceptance": [],
+      "release": {
+        "cadence": "biweekly",
+        "weekday": "friday",
+        "next": "2027-01-01",
+        "goal": "Users can complete the main flow of the app end to end.",
+        "commit": ["EXAMPLE-1"]
+      }
     }
   ],
   "environment": [

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import hygiene  # noqa: E402
 import masflow  # noqa: E402
+import releaseconfig  # noqa: E402
 import state  # noqa: E402
 
 ROOT = masflow.MASFLOW_DIR
@@ -398,9 +399,12 @@ class ProtocolConsistencyTest(unittest.TestCase):
         self.assertEqual(config["claude_code"]["permissions"]["deny"], deny)
         self.assertEqual(config["command_guard"], {"blocked": [], "hint": ""})
         project = config["projects"][0]
-        self.assertEqual({k: v for k, v in project.items() if k != "tests"}, {
+        self.assertEqual({k: v for k, v in project.items() if k not in ("tests", "release")}, {
             "name": "app", "path": ".", "description": "Main application.", "notes": [],
             "checks": [], "slice_checks": [], "acceptance": []})
+        self.assertIsInstance(project["release"], dict)
+        self.assertTrue(set(project["release"]) <= set(releaseconfig.KEYS))
+        self.assertEqual(releaseconfig.problems(project), [])
         self.assertEqual({k: v for k, v in project["tests"].items() if k != "full_per_slice"}, {
             "preflight": [], "full": "cd {project} && npm test", "file": "cd {project} && npm test -- {file}",
             "filter": "cd {project} && npm test -- -t \"{filter}\""})
