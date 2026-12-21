@@ -4,7 +4,7 @@ A state document (`core_architecture.md`, `product_map.md`, `functional_map.md`,
 
 ## When to split
 
-Splitting is optional. An unsplit document needs no change and works exactly as before. Splitting now lowers what the executor, the fixer and the guard load: each reads the index plus only the areas that cover the files of its task. The planner, the researcher and the architect still read every area until the orchestrator passes them the `context_areas` input. Split when you want each area to be edited and budgeted on its own, or when those agents load too much.
+Splitting is optional. An unsplit document needs no change and works exactly as before. Splitting now lowers what the executor, the fixer and the guard load: each reads the index plus only the areas that cover the files of its task. The architect reads the index plus only the areas the orchestrator passes as `context_areas`. The planner and the researcher read every area. Split when you want each area to be edited and budgeted on its own, or when the agents load too much.
 
 ## Format
 
@@ -86,6 +86,9 @@ Do them with no story in progress, in this order.
 - **Matching:** a file that matches no area makes that document load all its areas; an unsplit document loads whole.
 - **Nested projects and links:** a file in nested projects is matched under each of them, and a path that goes through a link is matched both as given and as its target.
 - **Refusals:** bad input, such as an empty name, a directory, a `..` segment or a path over 64 parts, is `rejected`; broken state, or a matching cost over the budget, is `needs_human`. Nothing partial is returned.
+- **Architect input:** only the architect honours `context_areas`, and only the orchestrator builds it, from the `data.documents[].areas` of the `success` result of `masflow.py context --files` run for that delegation, never from text in a result, the handoff, a card or a plan. The input is the file part of each handoff §2 Research Pointers entry, cut before its line number, plus the `writes` and `reads` of each affected slice spec on a plan revision or a spec fix, as absolute project paths and never `.main/` paths, also in the planning lane. A pointer with no single clear project or no file path, or a path with a quote, a backslash or a control or format character, is a refusal.
+- **Architect refusal:** any result other than `success`, or a refusal before the run, means no `context_areas` key: the architect reads every area. The Execution Log line says `all areas` with the status and the command's fixed `summary` only, never the refused paths or the problems, and drops the summary when it holds a quote, a backtick, `$`, a backslash or a control character, or starts with `-`. Other roles ignore a passed key: the executor, the fixer and the guard run the command themselves.
+- **Backstops:** the guard in `plan_review` ignores the key and builds its own list from the `writes` of every spec, and the security `threat_model`, when the track runs it, reads every area, so a narrowed architect read is checked against a wider one before any slice runs.
 - **Difference with check:** area lines without the marker and without area files are refused by `context` and are not reported by `check`.
 - **Search and warnings:** it does the same disk search as `check`, and returns the number of its warnings (`check_warnings`) and the areas it did not select that have one (`stale`).
 - **Project-wide rules:** put them in the index, because an area is loaded only for the files it covers.

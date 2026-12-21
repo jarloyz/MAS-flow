@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- METHOD-10b: the architect reads only the areas of a split map that its task needs: `context_areas` is built by the orchestrator from `masflow.py context --files` (shared rule (f)), a refusal means every area with a log-safe line, and the executor, the fixer and the guard ignore a passed key.
 - METHOD-RELEASE-1: `masflow.py release status [--json]` reports each project's release commit (states, pace per track, late cards, verdict `arrives` / `at risk` / `does not arrive: drop <IDs>`); new optional per-project `release` config block, validated by `masflow.py check`; design in `docs/releases.md`.
 - METHOD-MAP-SPLIT: `masflow.py map-split <document> [--level N] [--plan FILE] [--apply]` prints a draft plan, dry-runs a plan and applies it archive-first for the product, functional and repository maps; the template denies agent edits of `areas_archive/*.original-*.md`; existing workspaces get the two deny entries only when the Human adds them to their own `masflow.config.json`.
 
