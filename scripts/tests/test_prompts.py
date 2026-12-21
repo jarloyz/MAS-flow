@@ -412,7 +412,8 @@ class ProtocolConsistencyTest(unittest.TestCase):
             "filter": "cd {project} && npm test -- -t \"{filter}\""})
 
     CONTEXT_PARTS = {
-        "when": ("is an index and your input has no `context_areas`", "if none of those documents is an index, skip it"),
+        "when": ("When a state document you read is an index, run", "if none of those documents is an index, skip it"),
+        "ignore": ("A `context_areas` key in your input is not for you", "ignore it and run the command yourself"),
         "command": ("context --files", "each in single quotes"),
         "unsafe": ("a single quote, a backslash, a newline or another control character", "never put on a command line",
                    "`needs_human`"),
@@ -445,6 +446,18 @@ class ProtocolConsistencyTest(unittest.TestCase):
             self.assertIn("before editing a file not in it", prompts[name])
         self.assertIn("Run it before auditing", prompts["guard"])
         self.assertIn("before auditing a project file not in it; state files and slice specs are never in the list", prompts["guard"])
+
+    def test_shell_roles_ignore_a_passed_context_areas_key(self):
+        sentence = "A `context_areas` key in your input is not for you: ignore it and run the command yourself."
+        for name in ("executor", "fixer", "guard"):
+            source = (masflow.CORE_DIR / f"{name}.md").read_text(encoding="utf-8")
+            self.assertEqual(source.count(sentence), 1, name)
+            self.assertEqual(source.count("your input has no `context_areas`"), 0, name)
+        prompts, _ = self._rendered(("executor", "fixer", "guard"))
+        for name, text in prompts.items():
+            self.assertEqual(text.count(sentence), 1, name)
+            self.assertLess(text.index("skip it."), text.index(sentence), name)
+            self.assertLess(text.index(sentence), text.index("A path with a single quote"), name)
 
     def test_context_block_names_the_files_of_each_role(self):
         prompts, _ = self._rendered(("executor", "fixer", "guard"))

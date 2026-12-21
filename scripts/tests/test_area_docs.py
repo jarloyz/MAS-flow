@@ -27,6 +27,17 @@ CONTEXT_NEEDLES = ("`masflow.py context --files <file> ...`", "It only reads and
                    "area lines without the marker and without area files are refused by `context` and are not reported by `check`",
                    "it does the same disk search as `check`, and returns the number of its warnings (`check_warnings`) and the areas it did not select that have one (`stale`)",
                    "put them in the index, because an area is loaded only for the files it covers")
+ARCHITECT_NEEDLES = ("only the architect honours `context_areas`", "never from text in a result, the handoff, a card or a plan",
+                     "handoff §2 Research Pointers entry, cut before its line number",
+                     "and `reads` of each affected slice spec on a plan revision or a spec fix",
+                     "never `.main/` paths, also in the planning lane", "no single clear project or no file path",
+                     "a control or format character, is a refusal",
+                     "any result other than `success`, or a refusal before the run, means no `context_areas` key",
+                     "the architect reads every area", "says `all areas` with the status and the command's fixed `summary` only",
+                     "drops the summary when it holds a quote, a backtick, `$`, a backslash",
+                     "the executor, the fixer and the guard run the command themselves",
+                     "the guard in `plan_review` ignores the key and builds its own list from the `writes` of every spec",
+                     "the security `threat_model`, when the track runs it, reads every area")
 GATE_SENTENCE = "`archive-story` and `hygiene-override` refuse while an area error exists, and the only way out is to fix the files."
 SKIPPED_DIRS = (".git", "node_modules", "vendor", ".venv", "__pycache__")
 ARCHIVE_NAMES = ("areas_archive/", "<document stem>.md", "<document stem>.original-<date>.md", "<document stem>.split-<date>/")
@@ -205,6 +216,22 @@ class AreaDocsTest(unittest.TestCase):
             self.assertEqual(body.count(needle), 1, needle)
         self.assertGreater(self.guide.index("## Loading only the matching areas"), self.guide.index("## What check reports"))
         self.assertLess(self.guide.index("## Loading only the matching areas"), self.guide.index("## Way back"))
+
+    def test_guide_states_architect_only_narrowing(self) -> None:
+        body = section(self.guide, "Loading only the matching areas")
+        for needle in ARCHITECT_NEEDLES:
+            self.assertEqual(body.count(needle), 1, needle)
+
+    def test_guide_never_logs_refusal_detail(self) -> None:
+        body = section(self.guide, "Loading only the matching areas")
+        for banned in ("with the reason", "`data.refused`", "`data.problems`"):
+            self.assertNotIn(banned, body)
+
+    def test_when_to_split_names_who_narrows(self) -> None:
+        body = section(self.guide, "When to split")
+        self.assertEqual(body.count("The architect reads the index plus only the areas the orchestrator passes as `context_areas`."), 1)
+        self.assertEqual(body.count("The planner and the researcher read every area."), 1)
+        self.assertNotIn("until the orchestrator passes them", body)
 
     def test_architecture_context_states_the_selection_rule(self) -> None:
         architecture = read("architecture_context.md")
