@@ -40,6 +40,22 @@ S3 = {
     "d": ("(d)", "starts with the marker", "lists no area", "`needs_human`"),
     "e": ("(e)", "cannot be read", "never work on a partial document"),
 }
+S4 = {
+    "f1": ("(f) Only the architect honours", "only the orchestrator writes it", "no other"),
+    "f1src": ("Its value is only the `data.documents[].areas`", "`success` envelope", "run the orchestrator made for that delegation",
+              "never text from an agent result, the handoff, a card or a plan", "mode `all_areas` passes every area"),
+    "f2": ("§2 Research Pointers", "only its file path", "cut at the first `:` followed by a digit", "and `reads` of each affected slice spec",
+           "never under `.main/`", "in the planning lane too"),
+    "f3": ("must start with `/`", "single-quoted", "no single clear project or no file path", "any control or format character",
+           "counts as a refusal"),
+    "f4": ("other than `success`", "passes no key", "the architect reads every area", "says `all areas`", "the envelope `summary` only",
+           "never a value of `data.refused` or `data.problems`"),
+    "f4s": ("When that summary holds a single or double quote, a backtick, `$`, a backslash or any control character", "or starts with `-`",
+            "`all areas` and the status only"),
+    "f5": ("After a `success`", "names the selected areas", "when a name holds one of those characters", "240 characters"),
+    "f6": ("For every role other than the architect", "(f) overrides (a)", "a passed `context_areas` key is ignored",
+           "the executor, the fixer and the guard run the command themselves", "any other role reads every area the index lists"),
+}
 LINE_54 = ("Read only what your task needs: the front matter, the sections your role names and — for slice work — "
            "your slice spec. Never load the whole state directory.")
 ROLES = ("architect", "planner", "researcher", "executor", "fixer", "guard", "security", "tester", "documenter")
@@ -142,12 +158,73 @@ class AreaRulesTest(unittest.TestCase):
         self.assertEqual(self.shared.count("`state_budgets.strict`"), 1)
 
 
+class ArchitectOnlyRuleTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.shared = SHARED.read_text(encoding="utf-8")
+
+    def test_every_rendered_prompt_has_the_architect_only_rule(self) -> None:
+        checked = 0
+        for name, text in rendered_prompts().items():
+            if HEADING not in text:
+                continue
+            checked += 1
+            for key, needles in S4.items():
+                self.assertEqual(len(matching(text, needles)), 1, f"{name}: {key}")
+        self.assertGreaterEqual(checked, len(ROLES))
+        for key, needles in S4.items():
+            (sentence,) = matching(self.shared, needles)
+            for other, other_needles in S3.items():
+                self.assertNotIn(sentence, matching(self.shared, other_needles), f"{key}/{other}")
+        for key, needles in S3.items():
+            (sentence,) = matching(self.shared, needles)
+            for other, other_needles in S4.items():
+                self.assertNotIn(sentence, matching(self.shared, other_needles), f"{key}/{other}")
+
+    def test_architect_only_pins_fail_without_their_clause(self) -> None:
+        for key, needles in S4.items():
+            (sentence,) = matching(self.shared, needles)
+            self.assertEqual(matching(self.shared.replace(sentence, ""), needles), [], key)
+
+    def test_refusal_means_no_key_and_all_areas(self) -> None:
+        text = rendered_prompts()["orchestrator"]
+        positions = []
+        for key in ("f4", "f4s", "f5"):
+            (sentence,) = matching(text, S4[key])
+            self.assertEqual(text.count(sentence), 1, key)
+            positions.append(text.index(sentence))
+        self.assertEqual(positions, sorted(positions))
+
+    def test_planner_and_researcher_read_every_area(self) -> None:
+        prompts = rendered_prompts()
+        for name in ("planner", "researcher"):
+            self.assertEqual(len(matching(prompts[name], S4["f6"])), 1, name)
+            self.assertEqual(len(matching(prompts[name], S3["a4"])), 1, name)
+
+    def test_every_non_architect_prompt_ignores_a_passed_key(self) -> None:
+        checked = 0
+        for name, text in rendered_prompts().items():
+            if HEADING not in text or name == "architect":
+                continue
+            checked += 1
+            self.assertEqual(len(matching(text, S4["f6"])), 1, name)
+        self.assertGreater(checked, len(ROLES) - 1)
+        self.assertIn("orchestrator", rendered_prompts())
+
+
 class AreaRulesSyncTest(CliCase):
     def test_synced_documenter_has_the_clauses(self) -> None:
         self.assertEqual(self.run_cli("sync")[0], 0)
         generated = (self.root / ".claude" / "agents" / "documenter.md").read_text(encoding="utf-8")
         for name, needles in D.items():
             self.assertEqual(len(matching(generated, needles)), 1, name)
+
+    def test_synced_prompts_have_the_architect_only_rule(self) -> None:
+        self.assertEqual(self.run_cli("sync")[0], 0)
+        claude = self.root / ".claude"
+        for path in (claude / "agents" / "executor.md", claude / "agents" / "architect.md", claude / "skills" / "masflow" / "SKILL.md"):
+            generated = path.read_text(encoding="utf-8")
+            for key, needles in S4.items():
+                self.assertEqual(len(matching(generated, needles)), 1, f"{path.name}: {key}")
 
 
 if __name__ == "__main__":
